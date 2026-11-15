@@ -196,8 +196,7 @@ async function cmdCreateExistingToken(resolver: OptionResolver): Promise<void> {
     qualification: resolvePercent(resolver, "qualification", 0),
     executionValidityDuration: resolver.resolveBigInt("execution-validity-duration", 7n * 24n * 60n * 60n) ?? 7n * 24n * 60n * 60n,
     oraclePublishDeadline: resolver.resolveBigInt("oracle-publish-deadline", 24n * 60n * 60n) ?? 24n * 60n * 60n,
-    // Blocks, not seconds: 43200 blocks is about a day at Base's 2s block time.
-    fallbackWarmupBlocks: resolver.resolveBigInt("fallback-warmup-blocks", 43_200n) ?? 43_200n,
+    fallbackWarmupDuration: resolver.resolveBigInt("fallback-warmup-duration", 24n * 60n * 60n) ?? 24n * 60n * 60n,
     fallbackDuration: resolver.resolveBigInt("fallback-duration", 7n * 24n * 60n * 60n) ?? 7n * 24n * 60n * 60n,
     blockingOnAllProposals: resolver.resolveBoolean("blocking-on-all-proposals", false),
     blockingOnHighQuorum: resolver.resolveBoolean("blocking-on-high-quorum", false),
@@ -444,7 +443,10 @@ async function cmdPropose(resolver: OptionResolver, proposalTypeRaw: string, arg
     const qualification = normalizePercentInput(args[4] ?? (input?.qualification !== undefined ? String(readBigIntField(input, "qualification", "--input")) : "0"));
     const executionValidityDuration = args[5] !== undefined ? BigInt(args[5]) : readBigIntField(input, "executionValidityDuration", "--input");
     const oraclePublishDeadline = args[6] !== undefined ? BigInt(args[6]) : readBigIntField(input, "oraclePublishDeadline", "--input");
-    const fallbackWarmupBlocks = args[7] !== undefined ? BigInt(args[7]) : readBigIntField(input, "fallbackWarmupBlocks", "--input");
+    if (args[7] === undefined && input?.fallbackWarmupBlocks !== undefined && input.fallbackWarmupDuration === undefined) {
+      throw new Error("--input field fallbackWarmupBlocks was replaced by fallbackWarmupDuration (seconds, not blocks)");
+    }
+    const fallbackWarmupDuration = args[7] !== undefined ? BigInt(args[7]) : readBigIntField(input, "fallbackWarmupDuration", "--input");
     const fallbackDuration = args[8] !== undefined ? BigInt(args[8]) : readBigIntField(input, "fallbackDuration", "--input");
     const blockingOnAllProposals = args[9] !== undefined ? parseBoolText(args[9]) : (input?.blockingOnAllProposals !== undefined ? readBoolField(input, "blockingOnAllProposals", "--input") : false);
     const blockingOnHighQuorum = args[10] !== undefined ? parseBoolText(args[10]) : (input?.blockingOnHighQuorum !== undefined ? readBoolField(input, "blockingOnHighQuorum", "--input") : true);
@@ -457,7 +459,7 @@ async function cmdPropose(resolver: OptionResolver, proposalTypeRaw: string, arg
       qualification,
       executionValidityDuration,
       oraclePublishDeadline,
-      fallbackWarmupBlocks,
+      fallbackWarmupDuration,
       fallbackDuration,
       blockingOnAllProposals,
       blockingOnHighQuorum,
@@ -888,11 +890,9 @@ async function cmdProposalState(resolver: OptionResolver, proposalIdText: string
     proposalVariant: proposal.proposalVariant,
     currentPhase: proposal.currentPhase,
     phaseStartTime: proposal.phaseStartTime,
-    // phaseEndTime is 0 during FallbackWarmup: that phase ends at phaseEndBlock.
+    // During FallbackWarmup the phase ends at its snapshot: phaseEndTime == snapshotTime.
     phaseEndTime: proposal.phaseEndTime,
-    phaseEndBlock: proposal.phaseEndBlock,
-    phaseEndTimeEstimate: proposal.phaseEndTimeEstimate,
-    snapshotBlock: proposal.currentPhaseSnapshotBlock,
+    snapshotTime: proposal.currentPhaseSnapshotTime,
     totalVotingPower: proposal.totalVotingPower,
     quorum: proposal.quorum,
     blockingQuorum: proposal.blockingQuorum,
@@ -962,12 +962,12 @@ async function cmdOracleSetPublisher(resolver: OptionResolver, publisherText: st
 async function cmdOraclePublish(
   resolver: OptionResolver,
   proposalIdText: string,
-  snapshotBlockText: string,
+  snapshotTimeText: string,
   merkleRootText: string,
   totalVotingPowerText: string,
 ): Promise<void> {
   const proposalId = BigInt(proposalIdText);
-  const snapshotBlock = BigInt(snapshotBlockText);
+  const snapshotTime = BigInt(snapshotTimeText);
   const merkleRoot = asBytes32(merkleRootText, "merkle root");
   const totalUnderlyingVotingPower = BigInt(totalVotingPowerText);
   const dac = resolveDacAddressOrThrow(resolver);
@@ -975,15 +975,15 @@ async function cmdOraclePublish(
   if (isDryRun(resolver)) {
     const ctx = await makeDryRunContext(resolver);
     const governanceOracle = await resolveOracleAddress(resolver);
-    const transaction = ctx.txBuilder.publishGovernanceOracleSnapshot({governanceOracle, dac, proposalId, snapshotBlock, merkleRoot, totalUnderlyingVotingPower});
-    printJson({action: "dac.oracle.publish", dryRun: true, governanceOracle, dac, proposalId, snapshotBlock, merkleRoot, totalUnderlyingVotingPower, transaction});
+    const transaction = ctx.txBuilder.publishGovernanceOracleSnapshot({governanceOracle, dac, proposalId, snapshotTime, merkleRoot, totalUnderlyingVotingPower});
+    printJson({action: "dac.oracle.publish", dryRun: true, governanceOracle, dac, proposalId, snapshotTime, merkleRoot, totalUnderlyingVotingPower, transaction});
     return;
   }
 
   const {core} = await makeCoreContext(resolver);
   const governanceOracle = await resolveOracleAddress(resolver);
-  const txHash = await core.publishGovernanceOracleSnapshot({governanceOracle, dac, proposalId, snapshotBlock, merkleRoot, totalUnderlyingVotingPower});
-  printJson({action: "dac.oracle.publish", governanceOracle, dac, proposalId, snapshotBlock, merkleRoot, totalUnderlyingVotingPower, txHash});
+  const txHash = await core.publishGovernanceOracleSnapshot({governanceOracle, dac, proposalId, snapshotTime, merkleRoot, totalUnderlyingVotingPower});
+  printJson({action: "dac.oracle.publish", governanceOracle, dac, proposalId, snapshotTime, merkleRoot, totalUnderlyingVotingPower, txHash});
 }
 
 async function cmdOracleDeactivate(resolver: OptionResolver): Promise<void> {
@@ -1460,7 +1460,7 @@ export function registerDacCommands(program: Command, resolverFactory: (options:
     "qualification",
     "execution-validity-duration",
     "oracle-publish-deadline",
-    "fallback-warmup-blocks",
+    "fallback-warmup-duration",
     "fallback-duration",
     "blocking-on-all-proposals",
     "blocking-on-high-quorum",
@@ -1687,17 +1687,21 @@ Raw proposal (3rd party modules):
     await cmdOracleSetPublisher(resolver, publisher, allowed);
   });
 
-  const oraclePublish = oracle.command("publish <proposalId> <snapshotBlock> <merkleRoot> <totalVotingPower>")
+  const oraclePublish = oracle.command("publish <proposalId> <snapshotTime> <merkleRoot> <totalVotingPower>")
     .description("Publish an oracle snapshot for a proposal (requires publisher role)");
   applyOptions(oraclePublish, oracleSelectorOpts);
   addCommandHelp(oraclePublish, {
     requirements: [oracleSelectorRequirement],
-    notes: ["Requires the caller to have the PUBLISHER_ROLE on the oracle."],
-    examples: ["dac oracle publish 5 12345678 0xabc...def 1000000000000000000 --governance-oracle 0x..."],
+    notes: [
+      "Requires the caller to have the PUBLISHER_ROLE on the oracle.",
+      "<snapshotTime> is a timestamp and must equal the proposal's primarySnapshotTime (snapshotReference in the indexer).",
+      "Build the Merkle tree from underlying balances at the last block whose timestamp is <= snapshotTime.",
+    ],
+    examples: ["dac oracle publish 5 1794500000 0xabc...def 1000000000000000000 --governance-oracle 0x..."],
   });
-  oraclePublish.action(async function handleOraclePublish(proposalId: string, snapshotBlock: string, merkleRoot: string, totalVotingPower: string) {
+  oraclePublish.action(async function handleOraclePublish(proposalId: string, snapshotTime: string, merkleRoot: string, totalVotingPower: string) {
     const resolver = await resolverFactory(this.optsWithGlobals());
-    await cmdOraclePublish(resolver, proposalId, snapshotBlock, merkleRoot, totalVotingPower);
+    await cmdOraclePublish(resolver, proposalId, snapshotTime, merkleRoot, totalVotingPower);
   });
 
   const oracleDeactivate = oracle.command("deactivate")

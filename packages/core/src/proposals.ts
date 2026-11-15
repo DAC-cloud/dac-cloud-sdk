@@ -180,7 +180,7 @@ export function buildUpdateGovernanceStrategyProposal(config: GovernanceStrategy
           {name: "qualification", type: "uint256"},
           {name: "executionValidityDuration", type: "uint256"},
           {name: "oraclePublishDeadline", type: "uint256"},
-          {name: "fallbackWarmupBlocks", type: "uint256"},
+          {name: "fallbackWarmupDuration", type: "uint256"},
           {name: "fallbackDuration", type: "uint256"},
           {name: "blockingOnAllProposals", type: "bool"},
           {name: "blockingOnHighQuorum", type: "bool"},

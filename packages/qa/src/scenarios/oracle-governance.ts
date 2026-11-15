@@ -1,7 +1,7 @@
 import {step} from "../harness/index.js";
 import type {Harness, Scenario} from "../harness/types.js";
 import {
-  FALLBACK_WARMUP_BLOCKS,
+  FALLBACK_WARMUP_DURATION,
   mintMockToken,
   resolveUnderlyingToken,
   buildVotingPowerMerkleTree,
@@ -43,10 +43,10 @@ export const oracleGovernanceScenario: Scenario = {
     const underlyingToken = resolveUnderlyingToken(h);
 
     /**
-     * Resolve primarySnapshotBlock for a proposal from the indexer's snapshotReference field.
-     * This is the exact block the contract uses for voting power lookups.
+     * Resolve primarySnapshotTime for a proposal from the indexer's snapshotReference field.
+     * This is the exact timestamp the contract uses for voting power lookups.
      */
-    async function getProposalSnapshotBlock(proposalId: string): Promise<string> {
+    async function getProposalSnapshotTime(proposalId: string): Promise<string> {
       const viewCli = await h.view("proposals", ["--dac", dacAddress!]);
       const proposals = viewCli.data.proposals as Array<Record<string, unknown>>;
       const prop = proposals.find((p) =>
@@ -55,6 +55,13 @@ export const oracleGovernanceScenario: Scenario = {
       if (!prop?.snapshotReference) {
         throw new Error(`Proposal #${proposalId}: snapshotReference not available in indexer`);
       }
+      // Hybrid snapshots are timestamps like every other proposal kind: creation time - 1s.
+      assert.equal(prop.snapshotReferenceKind, "TIMESTAMP", `proposal #${proposalId}: snapshot reference is a timestamp`);
+      assert.equal(
+        String(prop.snapshotReference),
+        String(BigInt(String(prop.createdBlockTimestamp)) - 1n),
+        `proposal #${proposalId}: primarySnapshotTime = creation timestamp - 1s`,
+      );
       return String(prop.snapshotReference);
     }
 
@@ -86,7 +93,7 @@ export const oracleGovernanceScenario: Scenario = {
         "--qualification", "0",
         "--execution-validity-duration", "86400",
         "--oracle-publish-deadline", "600",
-        "--fallback-warmup-blocks", String(FALLBACK_WARMUP_BLOCKS),
+        "--fallback-warmup-duration", String(FALLBACK_WARMUP_DURATION),
         "--fallback-duration", "3600",
         "--auto-delegate",
         "--auto-approve",
@@ -160,7 +167,7 @@ export const oracleGovernanceScenario: Scenario = {
         "0",      // qualification
         "86400",  // executionValidityDuration
         "600",    // oraclePublishDeadline
-        "10",     // fallbackWarmupBlocks
+        "600",    // fallbackWarmupDuration (seconds)
         "3600",   // fallbackDuration
         "false",  // blockingOnAllProposals
         "false",  // blockingOnHighQuorum
@@ -237,16 +244,16 @@ export const oracleGovernanceScenario: Scenario = {
     h.log(`Merkle root: ${merkleTree.root}`);
     h.log(`Total underlying voting power: ${merkleTree.totalVotingPower}`);
 
-    // primarySnapshotBlock = createdBlockNumber - 1 (from indexer)
-    const snapshotBlock = await getProposalSnapshotBlock(proposalId!);
-    h.log(`Snapshot block: ${snapshotBlock}`);
+    // primarySnapshotTime = creation timestamp - 1s (from indexer)
+    const snapshotTime = await getProposalSnapshotTime(proposalId!);
+    h.log(`Snapshot time: ${snapshotTime}`);
 
     // Publish oracle snapshot
     await step(h, "oracle-publish-snapshot", async () => {
       const cli = await h.cli([
         "oracle", "publish",
         proposalId!,
-        snapshotBlock,
+        snapshotTime,
         merkleTree.root,
         String(merkleTree.totalVotingPower),
         "--governance-oracle", oracleAddress!,
@@ -400,7 +407,7 @@ export const oracleGovernanceScenario: Scenario = {
 
     await h.syncIndexer();
 
-    const snapshotBlock2 = await getProposalSnapshotBlock(configProposalId!);
+    const snapshotTime2 = await getProposalSnapshotTime(configProposalId!);
 
     // Build a fresh merkle tree (same balances, since no transfers happened)
     const merkleTree2 = buildVotingPowerMerkleTree([
@@ -414,7 +421,7 @@ export const oracleGovernanceScenario: Scenario = {
       const cli = await h.cli([
         "oracle", "publish",
         configProposalId!,
-        snapshotBlock2,
+        snapshotTime2,
         merkleTree2.root,
         String(merkleTree2.totalVotingPower),
         "--governance-oracle", oracleAddress!,
@@ -537,9 +544,9 @@ export const oracleGovernanceScenario: Scenario = {
 
       await h.syncIndexer();
 
-      // primarySnapshotBlock = createdBlockNumber - 1 (from indexer)
-      const pSnapshotBlock = await getProposalSnapshotBlock(pId);
-      h.log(`${label}: proposal #${pId} created (snapshotBlock=${pSnapshotBlock})`);
+      // primarySnapshotTime = creation timestamp - 1s (from indexer)
+      const pSnapshotTime = await getProposalSnapshotTime(pId);
+      h.log(`${label}: proposal #${pId} created (snapshotTime=${pSnapshotTime})`);
 
       // Build merkle tree (same underlying balances)
       const tree = buildVotingPowerMerkleTree([
@@ -550,7 +557,7 @@ export const oracleGovernanceScenario: Scenario = {
 
       // Publish snapshot
       await h.cli([
-        "oracle", "publish", pId, pSnapshotBlock, tree.root, String(tree.totalVotingPower),
+        "oracle", "publish", pId, pSnapshotTime, tree.root, String(tree.totalVotingPower),
         "--governance-oracle", oracleAddress!,
         "--dac", dacAddress!,
         "--config", config.configPath, "--pretty-print",
@@ -614,15 +621,20 @@ export const oracleGovernanceScenario: Scenario = {
         "0",      // qualification
         "86400",  // executionValidityDuration
         "600",    // oraclePublishDeadline
-        "10",     // fallbackWarmupBlocks
+        "600",    // fallbackWarmupDuration (seconds)
         "3600",   // fallbackDuration
         "false",  // blockingOnAllProposals
         "true",   // blockingOnHighQuorum
         "true",   // oraclePrimaryEnabled (keep enabled)
       ]);
+      const dacCli = await h.view("dac", ["--dac", dacAddress!]);
+      const dacRecord = dacCli.data.dac as Record<string, unknown>;
+      assert.equal(String(dacRecord.fallbackWarmupDuration), "600", "indexer: fallbackWarmupDuration updated (seconds)");
+      assert.equal(dacRecord.blockingOnHighQuorum, true, "indexer: strategy update applied");
       return {
         cli: {data: {proposalId: pId}, stdout: "", stderr: "", exitCode: 0, durationMs: 0},
         command: ["propose", "update-governance-strategy"],
+        indexerSnapshot: dacRecord,
       };
     });
 
@@ -741,7 +753,7 @@ export const oracleGovernanceScenario: Scenario = {
 
       await h.syncIndexer();
 
-      const pSnapshotBlock = await getProposalSnapshotBlock(verifyProposalId);
+      const pSnapshotTime = await getProposalSnapshotTime(verifyProposalId);
 
       // Publish via NEW oracle
       const tree = buildVotingPowerMerkleTree([
@@ -751,7 +763,7 @@ export const oracleGovernanceScenario: Scenario = {
       ]);
 
       await h.cli([
-        "oracle", "publish", verifyProposalId, pSnapshotBlock, tree.root, String(tree.totalVotingPower),
+        "oracle", "publish", verifyProposalId, pSnapshotTime, tree.root, String(tree.totalVotingPower),
         "--governance-oracle", newOracleAddress!,
         "--dac", dacAddress!,
         "--config", config.configPath, "--pretty-print",

@@ -148,16 +148,21 @@ For existing-token DACs with a GovernanceOracle.
 |--------|-------------|
 | `setGovernanceOraclePublisher({ oracle, publisher, allowed })` | Grant/revoke publisher role |
 | `deactivateGovernanceOracle(oracle)` | Deactivate the oracle (admin/publisher) |
-| `publishGovernanceOracleSnapshot({ oracle, proposalId, snapshotBlock, merkleRoot, totalVotingPower })` | Publish Merkle snapshot |
+| `publishGovernanceOracleSnapshot({ governanceOracle, dac, proposalId, snapshotTime, merkleRoot, totalUnderlyingVotingPower })` | Publish Merkle snapshot; `snapshotTime` must equal the proposal's `primarySnapshotTime` |
 | `activateHybridPrimaryVoting(proposalAddress)` | Activate primary phase after snapshot |
 | `beginHybridFallbackWarmup(proposalAddress)` | Begin fallback warmup after oracle missed |
 | `triggerHybridEmergencyFallback(proposalAddress)` | Emergency fallback (oracle deactivated mid-flight) |
 | `activateHybridFallbackVoting(proposalAddress)` | Activate fallback voting after warmup |
 | `voteMerkle({ proposalAddress, support, index, amount, proof })` | Vote with Merkle proof |
 
-`GovernanceStrategyConfig.fallbackWarmupBlocks` is a
-**block count**: triggering fallback sets `fallbackSnapshotBlock = block.number +
-fallbackWarmupBlocks` and voting opens once that block has passed. The explicit
+Every governance timepoint is a timestamp and every duration is in seconds.
+`GovernanceStrategyConfig.fallbackWarmupDuration` is no exception: triggering fallback
+sets `fallbackSnapshotTime = block.timestamp + fallbackWarmupDuration` and voting opens
+once that second has passed. `primarySnapshotTime` is the creation timestamp minus one
+second; the oracle's Merkle tree must reflect underlying balances at the last block
+whose timestamp is at or below it. All vote tokens (`MainToken`, `StakedAgent`,
+`WrappedMainToken`) run ERC-6372 `mode=timestamp` clocks, so `getPastVotes` /
+`getPastTotalSupply` (in `erc20VotesAbi`) take timestamps. The explicit
 `beginHybridFallbackWarmup` / `activateHybridFallbackVoting` calls are optional — the
 first vote (or any state read above) performs the transition lazily.
 

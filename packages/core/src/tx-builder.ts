@@ -55,7 +55,7 @@ export interface DacTransactionBuilder {
   executeDacProposal(args: {dacCell: Address; proposalId: bigint}): TransactionRequest;
   setGovernanceOraclePublisher(args: {governanceOracle: Address; publisher: Address; allowed: boolean}): TransactionRequest;
   deactivateGovernanceOracle(args: {governanceOracle: Address; dac: Address}): TransactionRequest;
-  publishGovernanceOracleSnapshot(args: {governanceOracle: Address; dac: Address; proposalId: bigint; snapshotBlock: bigint; merkleRoot: Hex; totalUnderlyingVotingPower: bigint}): TransactionRequest;
+  publishGovernanceOracleSnapshot(args: {governanceOracle: Address; dac: Address; proposalId: bigint; snapshotTime: bigint; merkleRoot: Hex; totalUnderlyingVotingPower: bigint}): TransactionRequest;
   activateHybridPrimaryVoting(proposalAddress: Address): TransactionRequest;
   beginHybridFallbackWarmup(proposalAddress: Address): TransactionRequest;
   triggerHybridEmergencyFallback(proposalAddress: Address): TransactionRequest;
@@ -162,8 +162,8 @@ export function createDacTransactionBuilder(options: DacTxBuilderOptions): DacTr
       return tx(governanceOracle, governanceOracleAbi, "deactivate", [dac]);
     },
 
-    publishGovernanceOracleSnapshot({governanceOracle, dac, proposalId, snapshotBlock, merkleRoot, totalUnderlyingVotingPower}) {
-      return tx(governanceOracle, governanceOracleAbi, "publishSnapshot", [dac, proposalId, snapshotBlock, merkleRoot, totalUnderlyingVotingPower]);
+    publishGovernanceOracleSnapshot({governanceOracle, dac, proposalId, snapshotTime, merkleRoot, totalUnderlyingVotingPower}) {
+      return tx(governanceOracle, governanceOracleAbi, "publishSnapshot", [dac, proposalId, snapshotTime, merkleRoot, totalUnderlyingVotingPower]);
     },
 
     activateHybridPrimaryVoting(proposalAddress) {

@@ -31,19 +31,21 @@ export async function getBlockNumber(h: Harness): Promise<number> {
 }
 
 /**
- * Hybrid fallback warmup used by every existing-token DAC the QA suite creates.
- * It is a block count: the fallback snapshot is `creation block + warmup blocks`
- * and wrapped voting opens on the block after it.
+ * Hybrid fallback warmup used by every existing-token DAC the QA suite creates,
+ * in seconds like every other governance duration: the fallback snapshot is
+ * `trigger time + warmup` and wrapped voting opens once the chain clock is past it.
+ * Long enough that a few real-time CLI calls never cross it by accident.
  */
-export const FALLBACK_WARMUP_BLOCKS = 3;
+export const FALLBACK_WARMUP_DURATION = 300;
 
 /**
- * Mine past a hybrid proposal's fallback warmup so the next vote lands in
+ * Advance past a hybrid proposal's fallback warmup so the next vote lands in
  * FallbackVoting (the vote itself performs the lazy phase transition).
- * Advancing time is not enough — the warmup ends at a block, not a timestamp.
+ * Call it once the warmup has started: at creation on a wrapped-only DAC, after
+ * begin-warmup / trigger-fallback on an oracle-primary one.
  */
 export async function passFallbackWarmup(h: Harness): Promise<void> {
-  await h.mineBlocks(FALLBACK_WARMUP_BLOCKS + 1);
+  await h.advanceTime(FALLBACK_WARMUP_DURATION + 1);
 }
 
 /**

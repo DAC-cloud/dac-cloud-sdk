@@ -28,13 +28,6 @@ export async function mineBlock(config: QaConfig): Promise<void> {
   await rpcCall(config.localRpcUrl, "evm_mine");
 }
 
-export async function mineBlocks(config: QaConfig, count: number): Promise<void> {
-  if (!config.isLocalChain) {
-    throw new Error("mineBlocks is only available on local chains (Hardhat/Anvil)");
-  }
-  await rpcCall(config.localRpcUrl, "hardhat_mine", [`0x${count.toString(16)}`]);
-}
-
 /** Install runtime bytecode at an address (local chain only; anvil/hardhat dev RPC). */
 export async function setCode(config: QaConfig, address: string, code: string): Promise<void> {
   if (!config.isLocalChain) {

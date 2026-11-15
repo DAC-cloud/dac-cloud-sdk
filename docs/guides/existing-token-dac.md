@@ -15,7 +15,7 @@ Existing ERC20  ───►  Wrap  ───►  WrappedMainToken (ERC20Votes)
 - **Wrapped holders** vote directly via their WrappedMainToken balance.
 - **Unwrapped holders** vote via Merkle proofs published by the oracle.
 - **Fallback** path: if no oracle publishes a snapshot in time, voting falls back to
-  wrapped-only after a warmup measured in **blocks**.
+  wrapped-only after a warmup (a duration in seconds, like every governance parameter).
 
 ## Differences from Native DAC
 
@@ -40,7 +40,7 @@ dac oracle deploy 0x<admin-address> --config ./config.env --pretty-print
 Output includes the oracle address.
 
 If you skip the oracle, the DAC operates in **fallback-only** mode — proposals start
-directly in `FallbackWarmup` and wrapped holders vote once the warmup blocks have passed.
+directly in `FallbackWarmup` and wrapped holders vote once the warmup duration has passed.
 
 ## 2. Create the DAC
 
@@ -58,7 +58,7 @@ dac create-existing-token \
   --qualification 0 \
   --execution-validity-duration 86400 \
   --oracle-publish-deadline 600 \
-  --fallback-warmup-blocks 300 \
+  --fallback-warmup-duration 600 \
   --fallback-duration 3600 \
   --governance-oracle 0x<oracle-address> \
   --auto-delegate --auto-approve \
@@ -73,7 +73,7 @@ Key flags:
 | `--treasury-seed-amount` | Underlying tokens wrapped into the DAC treasury at creation |
 | `--governance-oracle` | Oracle address (omit for fallback-only) |
 | `--oracle-publish-deadline` | Seconds the oracle has to publish after proposal creation |
-| `--fallback-warmup-blocks` | Warmup **in blocks** before fallback voting opens (default `43200` ≈ 1 day on Base at 2s blocks; `7200` ≈ 4h). The fallback snapshot is the warmup's last block |
+| `--fallback-warmup-duration` | Warmup in seconds before fallback voting opens (default `86400`, one day). The fallback snapshot is the warmup's last second |
 | `--fallback-duration` | Window during which fallback voting is open |
 | `--oracle-primary-enabled` | Set true if oracle voting is primary (else fallback-only) |
 | `--blocking-on-all-proposals` / `--blocking-on-high-quorum` | Apply blocking percent rule selectively |
@@ -110,12 +110,14 @@ dac unwrap --amount 250000000000000000000 --dac 0x<dac>
 ```bash
 # 1. Create proposal
 dac propose mint-agent-tokens 100000000000000000000000 0x<recipient> --dac 0x<dac>
-# Note the returned proposalId and the snapshot reference block.
+# Note the returned proposalId; the proposal's snapshot is a timestamp.
 
-# 2. Oracle publishes a Merkle snapshot of unwrapped holders' balances at
-#    `createdBlockNumber - 1`. The merkleRoot covers (index, receiver, amount) leaves.
-#    snapshotBlock can be read from indexer.proposals.snapshotReference.
-dac oracle publish <proposalId> <snapshotBlock> 0x<merkleRoot> <totalVotingPower> \
+# 2. Oracle publishes a Merkle snapshot of unwrapped holders' balances at the
+#    proposal's primarySnapshotTime (creation timestamp - 1s): the balances after the
+#    last block whose timestamp is <= snapshotTime. The merkleRoot covers
+#    (index, receiver, amount) leaves.
+#    snapshotTime can be read from indexer.proposals.snapshotReference.
+dac oracle publish <proposalId> <snapshotTime> 0x<merkleRoot> <totalVotingPower> \
   --governance-oracle 0x<oracle>
 
 # 3. Activate primary voting
@@ -143,7 +145,7 @@ dac execute <proposalId> --dac 0x<dac>
 # 1. (after oraclePublishDeadline) Begin fallback warmup
 dac proposal begin-warmup <proposalId> --dac 0x<dac>
 
-# 2. Once block.number > fallbackSnapshotBlock (trigger block + fallback-warmup-blocks),
+# 2. Once block.timestamp > fallbackSnapshotTime (trigger time + fallback-warmup-duration),
 #    fallback voting can be activated. The first vote performs the transition
 #    lazily, so this call is optional.
 dac proposal activate-fallback <proposalId> --dac 0x<dac>   # optional
@@ -155,9 +157,10 @@ dac vote proposal <proposalId> true --dac 0x<dac>
 dac execute <proposalId> --dac 0x<dac>
 ```
 
-> **The warmup ends at a block, not a time.** During `FallbackWarmup`, `phaseEndTime`
-> is `0`; use `phaseEndBlock` / `phaseEndTimeEstimate` from `dac proposal state`. On a
-> local chain you must mine blocks — advancing time alone never opens fallback voting.
+> **The warmup ends at its snapshot time.** During `FallbackWarmup`, `dac proposal
+> state` reports `phaseEndTime` equal to `snapshotTime` (the fallback snapshot, trigger
+> time + warmup). Holders can wrap and delegate until then; wrapped balances at that
+> second are the fallback electorate. On a local chain, advance time past it.
 > Wrapped-only DACs (no oracle) skip step 1: their proposals start in `FallbackWarmup`.
 
 ### Emergency Fallback
@@ -175,8 +178,8 @@ dac proposal state <proposalId> --dac 0x<dac>
 ```
 
 Returns current phase as reported by the indexer (`AWAITING_ORACLE_SNAPSHOT`, `PRIMARY_VOTING`,
-`FALLBACK_WARMUP`, `FALLBACK_VOTING`, `RESOLVED`), deadlines (`phaseEndTime`, `phaseEndBlock`,
-`phaseEndTimeEstimate`), vote tallies, and whether execution is allowed.
+`FALLBACK_WARMUP`, `FALLBACK_VOTING`, `RESOLVED`), the phase's `snapshotTime` and deadline
+(`phaseEndTime`) as timestamps, vote tallies, and whether execution is allowed.
 
 If the votable supply at a phase's snapshot is zero, the proposal resolves as rejected
 and `resolvedWithoutElectorate` is `true`.

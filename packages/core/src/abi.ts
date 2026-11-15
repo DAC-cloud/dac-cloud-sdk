@@ -54,7 +54,7 @@ export const governanceSchemaAbi = parseAbi([
   ...commonErrorSignatures,
   "function getVotingConfig() view returns ((uint256 quorumPercent, uint256 blockingPercent, uint256 highQuorumPercent, uint256 duration, uint256 qualification, uint256 executionValidityDuration))",
   "function getDealCreationConfig() view returns ((uint256 minAgentBalance, uint256 minInitialAgentStake))",
-  "function getStrategyConfig() view returns ((uint256 quorumPercent, uint256 highQuorumPercent, uint256 blockingPercent, uint256 duration, uint256 qualification, uint256 executionValidityDuration, uint256 oraclePublishDeadline, uint256 fallbackWarmupBlocks, uint256 fallbackDuration, bool blockingOnAllProposals, bool blockingOnHighQuorum, bool oraclePrimaryEnabled))",
+  "function getStrategyConfig() view returns ((uint256 quorumPercent, uint256 highQuorumPercent, uint256 blockingPercent, uint256 duration, uint256 qualification, uint256 executionValidityDuration, uint256 oraclePublishDeadline, uint256 fallbackWarmupDuration, uint256 fallbackDuration, bool blockingOnAllProposals, bool blockingOnHighQuorum, bool oraclePrimaryEnabled))",
   "function getGovernanceOracle() view returns (address oracle)",
   "function getProposal(uint256 id) view returns (address proposal)"
 ]);
@@ -65,8 +65,8 @@ export const governanceOracleAbi = parseAbi([
   "function isPublisher(address publisher) view returns (bool)",
   "function isActive(address dac) view returns (bool)",
   "function deactivate(address dac)",
-  "function publishSnapshot(address dac, uint256 proposalId, uint256 snapshotBlock, bytes32 merkleRoot, uint256 totalUnderlyingVotingPower)",
-  "function getSnapshot(address dac, uint256 proposalId) view returns ((uint256 snapshotBlock, bytes32 merkleRoot, uint256 totalUnderlyingVotingPower, uint256 publishedAt))"
+  "function publishSnapshot(address dac, uint256 proposalId, uint256 snapshotTime, bytes32 merkleRoot, uint256 totalUnderlyingVotingPower)",
+  "function getSnapshot(address dac, uint256 proposalId) view returns ((uint256 snapshotTime, bytes32 merkleRoot, uint256 totalUnderlyingVotingPower, uint256 publishedAt))"
 ]);
 
 export const dealManagerAbi = parseAbi([
@@ -97,8 +97,8 @@ export const hybridDacManagementProposalAbi = parseAbi([
   "function wrappedToken() view returns (address)",
   "function governanceOracle() view returns (address)",
   "function phase() view returns (uint8)",
-  "function primarySnapshotBlock() view returns (uint256)",
-  "function fallbackSnapshotBlock() view returns (uint256)",
+  "function primarySnapshotTime() view returns (uint256)",
+  "function fallbackSnapshotTime() view returns (uint256)",
   "function phaseStartTime() view returns (uint256)",
   "function phaseEndTime() view returns (uint256)",
   "function oracleSnapshotDeadline() view returns (uint256)",
@@ -112,7 +112,7 @@ export const hybridDacManagementProposalAbi = parseAbi([
   "function resolutionTime() view returns (uint256)",
   "function oracleMerkleRoot() view returns (bytes32)",
   "function totalUnderlyingVotingPower() view returns (uint256)",
-  "function getStrategy() view returns ((uint256 quorumPercent, uint256 highQuorumPercent, uint256 blockingPercent, uint256 duration, uint256 qualification, uint256 executionValidityDuration, uint256 oraclePublishDeadline, uint256 fallbackWarmupBlocks, uint256 fallbackDuration, bool blockingOnAllProposals, bool blockingOnHighQuorum, bool oraclePrimaryEnabled))",
+  "function getStrategy() view returns ((uint256 quorumPercent, uint256 highQuorumPercent, uint256 blockingPercent, uint256 duration, uint256 qualification, uint256 executionValidityDuration, uint256 oraclePublishDeadline, uint256 fallbackWarmupDuration, uint256 fallbackDuration, bool blockingOnAllProposals, bool blockingOnHighQuorum, bool oraclePrimaryEnabled))",
   "function activatePrimaryVoting()",
   "function beginFallbackWarmup()",
   "function triggerEmergencyFallback()",
@@ -134,7 +134,13 @@ export const hybridDacManagementProposalAbi = parseAbi([
 export const erc20VotesAbi = parseAbi([
   ...commonErrorSignatures,
   "function delegate(address delegatee) returns (uint256)",
-  "function getVotes(address account) view returns (uint256)"
+  "function getVotes(address account) view returns (uint256)",
+  // ERC-6372 clock: every vote token in the protocol (MainToken, StakedAgent,
+  // WrappedMainToken) runs mode=timestamp, so timepoints are timestamps.
+  "function clock() view returns (uint48)",
+  "function CLOCK_MODE() view returns (string)",
+  "function getPastVotes(address account, uint256 timepoint) view returns (uint256)",
+  "function getPastTotalSupply(uint256 timepoint) view returns (uint256)"
 ]);
 
 export const erc20Abi = parseAbi([

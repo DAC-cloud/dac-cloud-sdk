@@ -34,8 +34,7 @@ fragment DacViewFields on Dac {
   dealCreationMinAgentBalance
   dealCreationMinInitialAgentStake
   oraclePublishDeadline
-  fallbackWarmupBlocks
-  fallbackWarmupEstimatedSeconds
+  fallbackWarmupDuration
   fallbackDuration
   blockingOnAllProposals
   blockingOnHighQuorum

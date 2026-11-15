@@ -317,6 +317,25 @@ export async function readVotes(h: Harness, votesToken: string, account: string)
   });
 }
 
+/** ERC-6372 clock mode of a votes token ("mode=timestamp" for every protocol vote token). */
+export async function readClockMode(h: Harness, votesToken: string): Promise<string> {
+  return publicClient(h).readContract({
+    address: votesToken as Address,
+    abi: erc20VotesAbi,
+    functionName: "CLOCK_MODE",
+  });
+}
+
+/** Voting power at a past timepoint (a timestamp: vote tokens run mode=timestamp clocks). */
+export async function readPastVotes(h: Harness, votesToken: string, account: string, timepoint: bigint): Promise<bigint> {
+  return publicClient(h).readContract({
+    address: votesToken as Address,
+    abi: erc20VotesAbi,
+    functionName: "getPastVotes",
+    args: [account as Address, timepoint],
+  });
+}
+
 /** Lowercased action types recorded by the indexer for an agent-deal. */
 export async function listAgentActionTypes(h: Harness, dealAddress: string): Promise<string[]> {
   const cli = await h.dealView("agent-actions", ["--deal-address", dealAddress, "--limit", "100"]);

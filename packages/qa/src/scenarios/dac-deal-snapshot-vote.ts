@@ -8,7 +8,7 @@ import type {Harness, Scenario} from "../harness/types.js";
 import {
   dealProposeVoteExecute,
   getChainTimestamp,
-  FALLBACK_WARMUP_BLOCKS,
+  FALLBACK_WARMUP_DURATION,
   mintMockToken,
   passFallbackWarmup,
   resolveUnderlyingToken,
@@ -144,7 +144,7 @@ export const dacDealSnapshotVoteScenario: Scenario = {
         "--treasury-seed-amount", "100000000000000000000000",
         "--quorum-percent", "50", "--blocking-percent", "25", "--high-quorum-percent", "75",
         "--voting-duration", "7200", "--qualification", "0", "--execution-validity-duration", "86400",
-        "--oracle-publish-deadline", "600", "--fallback-warmup-blocks", String(FALLBACK_WARMUP_BLOCKS), "--fallback-duration", "3600",
+        "--oracle-publish-deadline", "600", "--fallback-warmup-duration", String(FALLBACK_WARMUP_DURATION), "--fallback-duration", "3600",
         "--auto-delegate", "--auto-approve",
         "--config", config.configPath, "--pretty-print",
       ]);

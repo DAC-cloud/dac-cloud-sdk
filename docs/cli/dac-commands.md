@@ -56,7 +56,7 @@ dac create-existing-token \
   --qualification 0 \
   --execution-validity-duration 86400 \
   --oracle-publish-deadline 600 \
-  --fallback-warmup-blocks 300 \
+  --fallback-warmup-duration 600 \
   --fallback-duration 3600 \
   --governance-oracle 0x<oracle> \
   --auto-delegate --auto-approve \
@@ -67,11 +67,13 @@ Required: `--name --description --underlying-token --treasury-seed-amount`.
 
 Hybrid strategy params: `--quorum-percent --blocking-percent --high-quorum-percent
 --voting-duration --qualification --execution-validity-duration --oracle-publish-deadline
---fallback-warmup-blocks --fallback-duration --blocking-on-all-proposals
+--fallback-warmup-duration --fallback-duration --blocking-on-all-proposals
 --blocking-on-high-quorum --oracle-primary-enabled --governance-oracle`.
 
-`--fallback-warmup-blocks` is a **block count**, not seconds (default `43200` ≈ 1 day on
-Base at 2s blocks; `7200` ≈ 4 hours). The other durations are in seconds.
+Every duration is in **seconds**, `--fallback-warmup-duration` included (default
+`86400`, one day). It replaces the block-denominated `--fallback-warmup-blocks` of
+earlier releases — nothing in governance is counted in blocks any more, so the same
+configuration behaves identically on chains with different block times.
 
 > **Existing-token quirks:**
 > - Founder gets **no tokens** at creation — must `dac wrap --amount ...` to acquire voting power.
@@ -121,7 +123,7 @@ propose/vote/execute pattern, quorum auto-resolution, and the execution validity
 | Type | Args | Description |
 |------|------|-------------|
 | `update-voting-config` | `<quorum> <blocking> <highQuorum> <duration> <qualification> [execDuration]` | Native DAC voting parameters |
-| `update-governance-strategy` | `--input` JSON | Full hybrid strategy (existing-token) — 12 fields. `fallbackWarmupBlocks` (8th positional arg) is a block count |
+| `update-governance-strategy` | `--input` JSON | Full hybrid strategy (existing-token) — 12 fields. `fallbackWarmupDuration` (8th positional arg) is in seconds |
 | `update-deal-creation-config` | `<minAgentBalance> <minInitialAgentStake>` | Deal-creation gating |
 | `update-governance-oracle` | `<oracleAddress>` | Swap governance oracle (must be a contract) |
 | `update-legal-wrapper` | `--input` JSON | Legal-wrapper contract + operating-agreement IPFS hash |
@@ -206,16 +208,15 @@ holders can vote via Merkle proofs.
 ### `proposal begin-warmup <id>`
 
 After `oraclePublishDeadline` passes without a snapshot, begin the fallback warmup.
-Triggering fallback fixes `fallbackSnapshotBlock = current block + fallbackWarmupBlocks`.
+Triggering fallback fixes `fallbackSnapshotTime = block.timestamp + fallbackWarmupDuration`.
 DACs without an oracle (wrapped-only) skip this — their proposals start directly in
 `FallbackWarmup`.
 
 ### `proposal activate-fallback <id>`
 
-Once `block.number > fallbackSnapshotBlock` (the warmup ends at a **block**, not a
-time), activate the fallback voting phase. **Note:** the first vote performs the phase
-transition lazily, so you typically don't need to call this explicitly once the warmup
-blocks have passed.
+Once `block.timestamp > fallbackSnapshotTime` (the warmup's last second), activate the
+fallback voting phase. **Note:** the first vote performs the phase transition lazily, so
+you typically don't need to call this explicitly once the warmup has passed.
 
 ### `proposal trigger-fallback <id>`
 
@@ -231,8 +232,9 @@ JSON file containing the proof array.
 
 Read-only — returns current phase, deadlines, vote tallies, and whether executable.
 
-During `FallbackWarmup`, `phaseEndTime` is `0`: the phase ends at `phaseEndBlock`, and
-`phaseEndTimeEstimate` gives the indexer's time estimate for that block.
+`snapshotTime` is the current phase's snapshot timestamp. During `FallbackWarmup` it is
+the (future) fallback snapshot and `phaseEndTime` equals it: the warmup ends at its
+snapshot.
 `resolvedWithoutElectorate` is `true` when the votable supply at the snapshot was zero —
 such a proposal resolves as rejected.
 
@@ -247,11 +249,12 @@ Deploy a new `GovernanceOracle` via the factory. Returns the oracle address.
 Grant or revoke publisher role. Requires `--governance-oracle <oracle>` or DAC selector
 (if the oracle is configured on the DAC).
 
-### `oracle publish <proposalId> <snapshotBlock> <merkleRoot> <totalVotingPower>`
+### `oracle publish <proposalId> <snapshotTime> <merkleRoot> <totalVotingPower>`
 
-Publish a snapshot for a specific proposal. `snapshotBlock` is typically
-`createdBlockNumber - 1` (read from `indexer.proposals.snapshotReference`). `merkleRoot`
-is a bytes32 hex.
+Publish a snapshot for a specific proposal. `snapshotTime` is a timestamp and must equal
+the proposal's `primarySnapshotTime` (creation timestamp − 1 s; read it from
+`indexer.proposals.snapshotReference`). The Merkle tree reflects underlying balances at
+the last block whose timestamp is at or below it. `merkleRoot` is a bytes32 hex.
 
 ### `oracle deactivate`
 

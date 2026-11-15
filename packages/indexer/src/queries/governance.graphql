@@ -35,9 +35,7 @@ fragment ProposalBaseFields on Proposal {
   currentPhase
   phaseStartTime
   phaseEndTime
-  phaseEndBlock
-  phaseEndTimeEstimate
-  currentPhaseSnapshotBlock
+  currentPhaseSnapshotTime
   resolvedWithoutElectorate
   createdBlockNumber
   createdBlockTimestamp
@@ -52,11 +50,9 @@ fragment ProposalPhaseEventViewFields on ProposalPhaseEvent {
   dacProposalId
   proposalNumericId
   phase
-  snapshotBlock
+  snapshotTime
   startTime
   endTime
-  endBlock
-  endTimeEstimate
   totalVotingPower
   quorum
   blockingQuorum
@@ -72,7 +68,7 @@ fragment OracleSnapshotViewFields on OracleSnapshot {
   dacProposalId
   proposalNumericId
   governanceOracleId
-  snapshotBlock
+  snapshotTime
   merkleRoot
   totalUnderlyingVotingPower
   publishedAt

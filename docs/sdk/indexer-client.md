@@ -169,8 +169,8 @@ Addresses: `mainTokenAddress`, `wrappedMainTokenAddress`, `underlyingTokenAddres
 
 Governance params: `votingQuorumPercent`, `votingBlockingPercent`,
 `votingHighQuorumPercent`, `votingDuration`, `votingQualification`,
-`executionValidityDuration`, `oraclePublishDeadline`, `fallbackWarmupBlocks` (a block
-count), `fallbackWarmupEstimatedSeconds`, `fallbackDuration`,
+`executionValidityDuration`, `oraclePublishDeadline`, `fallbackWarmupDuration`,
+`fallbackDuration` (all durations in seconds),
 `blockingOnAllProposals`, `blockingOnHighQuorum`, `oraclePrimaryEnabled`.
 
 Capabilities: `supportsMint`, `supportsBurn`, `supportsCapitalCall`, `supportsWrap`,
@@ -223,18 +223,20 @@ Invariant: `currentStakedAmount + totalSlashedAmount + totalReleasedAmount == to
 voting power, quorum, snapshot info, lifecycle flags (`resolved`, `passed`, `executed`,
 `currentPhase`, `executionDeadline`).
 
-Phase timing: `phaseStartTime`, `phaseEndTime`, `phaseEndBlock`, `phaseEndTimeEstimate`.
-During a hybrid proposal's `FallbackWarmup`, `phaseEndTime` is `0` — the phase ends at
-`phaseEndBlock`. `resolvedWithoutElectorate` is `true` when the votable supply at the
-snapshot was zero (the proposal resolves as rejected).
+Snapshots are timestamps for every proposal kind: `snapshotReference` / `snapshotTime`
+(`snapshotReferenceKind` is always `TIMESTAMP`) and, for hybrid proposals,
+`currentPhaseSnapshotTime`. Phase timing: `phaseStartTime`, `phaseEndTime`. During a
+hybrid proposal's `FallbackWarmup`, `phaseEndTime` equals `currentPhaseSnapshotTime` —
+the warmup ends at the (future) fallback snapshot. `resolvedWithoutElectorate` is `true`
+when the votable supply at the snapshot was zero (the proposal resolves as rejected).
 
 ### `DacProposal` / `DealProposal`
 
 Wrapper entities adding scope-specific fields:
 
 - `DacProposal` → nested `proposal`, `phaseEvents` (`ProposalPhaseEvent`, with
-  `endTime` / `endBlock` / `endTimeEstimate`), `oracleSnapshots` (per-publisher
-  snapshots), `merkleVotes`, `challengedDeals`.
+  `snapshotTime` / `startTime` / `endTime`), `oracleSnapshots` (per-publisher
+  snapshots, keyed by `snapshotTime`), `merkleVotes`, `challengedDeals`.
 - `DealProposal` → `challengeable`, `challenged`, `challengeCount`, nested `challenges`
   (DAC challenge records).
 

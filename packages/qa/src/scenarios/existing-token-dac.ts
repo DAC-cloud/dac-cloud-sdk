@@ -1,6 +1,6 @@
 import {step} from "../harness/index.js";
 import type {Harness, Scenario} from "../harness/types.js";
-import {FALLBACK_WARMUP_BLOCKS, mintMockToken, passFallbackWarmup, readErc20Balance, readVotes, sameAddress, transferErc20} from "./fixtures/index.js";
+import {FALLBACK_WARMUP_DURATION, mintMockToken, passFallbackWarmup, readClockMode, readErc20Balance, readVotes, sameAddress, transferErc20} from "./fixtures/index.js";
 
 /**
  * Scenario: Existing-Token DAC Full Lifecycle
@@ -56,7 +56,7 @@ export const existingTokenDacScenario: Scenario = {
         "--qualification", "0",
         "--execution-validity-duration", "86400",
         "--oracle-publish-deadline", "600",
-        "--fallback-warmup-blocks", String(FALLBACK_WARMUP_BLOCKS),
+        "--fallback-warmup-duration", String(FALLBACK_WARMUP_DURATION),
         "--fallback-duration", "3600",
         "--auto-delegate",
         "--auto-approve",
@@ -74,6 +74,11 @@ export const existingTokenDacScenario: Scenario = {
       assert.isAddress(dacAddress, "DAC address valid");
       assert.isAddress(agentTokenAddress, "agent token address valid");
       assert.defined(cli.data.txHash, "tx hash present");
+      assert.equal(
+        await readClockMode(h, wrappedMainTokenAddress),
+        "mode=timestamp",
+        "wrapped main token runs a timestamp clock (governance timepoints are seconds)",
+      );
 
       return {cli, command: ["dac", ...args]};
     });
@@ -100,6 +105,11 @@ export const existingTokenDacScenario: Scenario = {
         assert.defined(dac.agentTokenAddress, "agent token in indexer");
         assert.defined(dac.wrappedMainTokenAddress, "wrapped main token in indexer");
         assert.defined(dac.governanceSchemaAddress, "governance schema in indexer");
+        assert.equal(
+          String(dac.fallbackWarmupDuration),
+          String(FALLBACK_WARMUP_DURATION),
+          "indexer: fallback warmup is a duration in seconds",
+        );
       }
 
       return {cli, command: ["dac", ...args], indexerSnapshot: dac as Record<string, unknown>};
@@ -149,13 +159,13 @@ export const existingTokenDacScenario: Scenario = {
 
     if (config.isLocalChain) {
       // On hybrid, we need fallback path if no oracle snapshot is published.
-      // Warmup is FALLBACK_WARMUP_BLOCKS blocks, then fallback voting opens.
+      // Warmup is FALLBACK_WARMUP_DURATION seconds, then fallback voting opens.
 
       // In the contracts level, the first vote will attempt phase transition to accept vote, we're testing here this path
 
       await h.syncIndexer();
 
-      // Mine past the fallback warmup (a block count, not a duration)
+      // Advance past the fallback warmup
       await h.advanceTime(15);
       await passFallbackWarmup(h);
 

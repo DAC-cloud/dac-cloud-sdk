@@ -1,9 +1,10 @@
 import {step} from "../harness/index.js";
 import type {Harness, Scenario} from "../harness/types.js";
 import {
-  FALLBACK_WARMUP_BLOCKS,
+  FALLBACK_WARMUP_DURATION,
   mintMockToken,
   passFallbackWarmup,
+  readPastVotes,
   resolveUnderlyingToken,
   sameAddress,
 } from "./fixtures/index.js";
@@ -17,8 +18,9 @@ import {
  *
  *   1. Oracle-primary DAC created with an oracle; `oracle set-publisher` + `oracle status`
  *   2. Publisher misses the deadline → `proposal begin-warmup` (rejected before the
- *      deadline), FallbackWarmup ends at a block (phaseEndTime 0, phaseEndBlock set),
- *      `proposal activate-fallback` (rejected before the snapshot block), vote, execute
+ *      deadline), FallbackWarmup ends at its snapshot time (phaseEndTime == snapshotTime,
+ *      trigger time + warmup), `proposal activate-fallback` (rejected before the snapshot
+ *      time has passed), vote, execute
  *   3. `oracle deactivate` (irreversible) → `proposal trigger-fallback` on a pending
  *      proposal, lazy transition on the first vote, execute
  *   4. With the oracle inactive, `begin-warmup` is allowed right away on new proposals
@@ -60,6 +62,7 @@ export const hybridFallbackPathsScenario: Scenario = {
     });
 
     let dacAddress: string;
+    let wrappedToken: string;
     await step(h, "create-oracle-primary-dac", async () => {
       const cli = await h.cli([
         "create-existing-token",
@@ -77,13 +80,15 @@ export const hybridFallbackPathsScenario: Scenario = {
         "--qualification", "0",
         "--execution-validity-duration", "86400",
         "--oracle-publish-deadline", String(oraclePublishDeadline),
-        "--fallback-warmup-blocks", String(FALLBACK_WARMUP_BLOCKS),
+        "--fallback-warmup-duration", String(FALLBACK_WARMUP_DURATION),
         "--fallback-duration", "3600",
         "--auto-delegate", "--auto-approve",
         "--config", config.configPath, "--pretty-print",
       ]);
       dacAddress = cli.data.dac as string;
+      wrappedToken = (cli.data.wrappedMainToken ?? cli.data.mainToken) as string;
       assert.isAddress(dacAddress, "DAC deployed");
+      assert.isAddress(wrappedToken, "wrapped main token deployed");
       assert.truthy(sameAddress(cli.data.governanceOracle, oracleAddress), "DAC bound to the oracle");
       return {cli, command: ["create-existing-token", "--oracle-primary-enabled"]};
     });
@@ -130,6 +135,8 @@ export const hybridFallbackPathsScenario: Scenario = {
         "propose", "mint-agent-tokens", amount, founder.address, "--dac", dacAddress!,
         "--config", config.configPath, "--pretty-print",
       ]);
+      // Phase commands resolve the proposal address through the indexer.
+      await h.syncIndexer();
       return String(cli.data.proposalId ?? cli.data.id ?? "");
     }
 
@@ -166,9 +173,17 @@ export const hybridFallbackPathsScenario: Scenario = {
 
       const state = await proposalState(missedId);
       assert.equal(state.currentPhase, "FALLBACK_WARMUP", "proposal in FallbackWarmup");
-      assert.equal(String(state.phaseEndTime ?? "0"), "0", "warmup has no end time");
-      assert.truthy(BigInt(String(state.phaseEndBlock ?? "0")) > 0n, "warmup ends at a block (phaseEndBlock)");
-      assert.equal(String(state.snapshotBlock), String(state.phaseEndBlock), "fallback snapshot is the warmup's last block");
+      const warmupStart = BigInt(String(state.phaseStartTime ?? "0"));
+      const fallbackSnapshotTime = BigInt(String(state.snapshotTime ?? "0"));
+      assert.truthy(warmupStart > 0n, "warmup start time recorded");
+      assert.equal(
+        String(fallbackSnapshotTime),
+        String(warmupStart + BigInt(FALLBACK_WARMUP_DURATION)),
+        "fallback snapshot time = warmup start + fallbackWarmupDuration (seconds)",
+      );
+      assert.equal(String(state.phaseEndTime), String(state.snapshotTime), "warmup ends at the fallback snapshot time");
+      assert.equal(state.phaseEndBlock, undefined, "no block-denominated phase end");
+      assert.equal(state.snapshotBlock, undefined, "no block-denominated snapshot");
       return {cli, command: ["proposal", "begin-warmup"], indexerSnapshot: state};
     });
 
@@ -177,7 +192,7 @@ export const hybridFallbackPathsScenario: Scenario = {
         "proposal", "activate-fallback", missedId, "--dac", dacAddress!,
         "--config", config.configPath, "--pretty-print",
       ], {allowFailure: true});
-      assert.notEqual(cli.exitCode, 0, "fallback voting cannot open before the snapshot block has passed");
+      assert.notEqual(cli.exitCode, 0, "fallback voting cannot open before the snapshot time has passed");
       assert.includes(String(cli.data.error ?? cli.stdout), "NotAllowed", "reverts NotAllowed");
       return {cli, command: ["proposal", "activate-fallback", "(early)"]};
     });
@@ -194,6 +209,9 @@ export const hybridFallbackPathsScenario: Scenario = {
       assert.equal(state.currentPhase, "FALLBACK_VOTING", "proposal in FallbackVoting");
       assert.truthy(BigInt(String(state.totalVotingPower ?? "0")) > 0n, "wrapped electorate counted at the fallback snapshot");
       assert.truthy(BigInt(String(state.phaseEndTime ?? "0")) > 0n, "voting phase ends at a time");
+      // The electorate is the wrapped voting power checkpointed at the snapshot timestamp.
+      const votesAtSnapshot = await readPastVotes(h, wrappedToken!, founder.address, BigInt(String(state.snapshotTime)));
+      assert.equal(String(votesAtSnapshot), String(state.totalVotingPower), "getPastVotes(snapshotTime) matches the fallback electorate");
       return {cli, command: ["proposal", "activate-fallback"], indexerSnapshot: state};
     });
 
@@ -261,7 +279,7 @@ export const hybridFallbackPathsScenario: Scenario = {
     });
 
     await step(h, "lazy-transition-on-vote", async () => {
-      // No explicit activate-fallback: the first vote past the snapshot block
+      // No explicit activate-fallback: the first vote past the snapshot time
       // performs the transition itself.
       await passFallbackWarmup(h);
       await h.advanceTime(10);

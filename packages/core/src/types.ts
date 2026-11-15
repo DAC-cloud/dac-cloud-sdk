@@ -54,7 +54,8 @@ export interface GovernanceStrategyConfig {
   qualification: bigint;
   executionValidityDuration: bigint;
   oraclePublishDeadline: bigint;
-  fallbackWarmupBlocks: bigint;
+  /** Seconds, like every other duration here. The fallback snapshot is the warmup's last second. */
+  fallbackWarmupDuration: bigint;
   fallbackDuration: bigint;
   blockingOnAllProposals: boolean;
   blockingOnHighQuorum: boolean;
@@ -131,7 +132,8 @@ export interface DacAddresses {
 }
 
 export interface GovernanceOracleSnapshot {
-  snapshotBlock: bigint;
+  /** Timestamp: the Merkle tree reflects balances as of the last block whose timestamp is <= snapshotTime. */
+  snapshotTime: bigint;
   merkleRoot: Hex;
   totalUnderlyingVotingPower: bigint;
   publishedAt: bigint;
@@ -143,8 +145,10 @@ export interface HybridProposalState {
   governanceOracle: Address;
   phase: ProposalPhase;
   phaseName: string;
-  primarySnapshotBlock: bigint;
-  fallbackSnapshotBlock: bigint;
+  /** Timestamp: creation time minus one second. */
+  primarySnapshotTime: bigint;
+  /** Timestamp: fallback trigger time + fallbackWarmupDuration (warmup end). Zero until fallback is triggered. */
+  fallbackSnapshotTime: bigint;
   phaseStartTime: bigint;
   phaseEndTime: bigint;
   oracleSnapshotDeadline: bigint;

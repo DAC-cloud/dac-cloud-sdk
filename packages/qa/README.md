@@ -165,9 +165,10 @@ the most important live in `src/scenarios/fixtures/common.ts`:
   execute within ~100s of quorum (not `votingDuration`)
 - `verifyTxReceipt` — checks `receipt.status === "0x1"` for paths where viem returns a
   hash on revert
-- `FALLBACK_WARMUP_BLOCKS` / `passFallbackWarmup` — the hybrid fallback warmup is a block
-  count, so existing-token flows must **mine** past it (`h.mineBlocks(n)`); advancing
-  time is not enough. The next vote performs the lazy transition to FallbackVoting
+- `FALLBACK_WARMUP_DURATION` / `passFallbackWarmup` — the hybrid fallback warmup is a
+  duration in seconds (like every governance parameter), so existing-token flows
+  **advance time** past it once the warmup has started. The next vote performs the lazy
+  transition to FallbackVoting
 - `returnCapitalViaDeal` — evaluators count only kernel-recorded returned capital, so
   returns are simulated by minting into the deal's managed treasury and passing
   `toggle-early-returns` + `return-capital` proposals, never by transferring tokens to
@@ -194,8 +195,8 @@ packages/qa/src/
   config.ts            Config parsing from env/flags
   runner.ts            Scenario executor (sequential, no chain reset between runs)
   harness/
-    harness.ts         Test harness (cli, view, advanceTime, mineBlocks, syncIndexer, assert)
-    chain.ts           EVM RPC helpers (advanceTime, mineBlock, mineBlocks, snapshot)
+    harness.ts         Test harness (cli, view, advanceTime, mineBlock, syncIndexer, assert)
+    chain.ts           EVM RPC helpers (advanceTime, mineBlock, snapshot)
     cli-exec.ts        CLI process spawning
     indexer-sync.ts    Indexer polling
     assertions.ts      Assert API

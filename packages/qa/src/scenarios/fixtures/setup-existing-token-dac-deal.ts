@@ -3,7 +3,7 @@ import {join} from "node:path";
 import {tmpdir} from "node:os";
 import {step} from "../../harness/index.js";
 import type {Harness} from "../../harness/types.js";
-import {FALLBACK_WARMUP_BLOCKS, getChainTimestamp, mintMockToken, passFallbackWarmup, resolveUnderlyingToken, ZERO_ADDR} from "./common.js";
+import {FALLBACK_WARMUP_DURATION, getChainTimestamp, mintMockToken, passFallbackWarmup, resolveUnderlyingToken, ZERO_ADDR} from "./common.js";
 import type {DealContext, DealSetupOptions, MilestoneConfig} from "./setup-native-dac-deal.js";
 
 export interface ExistingTokenDealContext extends DealContext {
@@ -15,10 +15,10 @@ export interface ExistingTokenDealContext extends DealContext {
  * Propose → vote → execute a DAC proposal on an existing-token DAC using the fallback voting path.
  *
  * Key difference from native `proposeVoteExecute`: a wrapped-only proposal starts in
- * FallbackWarmup, whose end is a block (the fallback snapshot), not a timestamp. We mine
- * past it before the first vote, which lazily transitions the proposal to FallbackVoting.
+ * FallbackWarmup, which ends at the fallback snapshot time. We advance past it before
+ * the first vote, which lazily transitions the proposal to FallbackVoting.
  *
- * Assumes the DAC was created with --fallback-warmup-blocks FALLBACK_WARMUP_BLOCKS.
+ * Assumes the DAC was created with --fallback-warmup-duration FALLBACK_WARMUP_DURATION.
  */
 export async function existingTokenProposeVoteExecute(
   h: Harness,
@@ -37,7 +37,7 @@ export async function existingTokenProposeVoteExecute(
 
   await h.syncIndexer();
 
-  // Advance past oracle-publish-deadline (30s), then mine past the fallback warmup blocks
+  // Advance past oracle-publish-deadline (30s), then past the fallback warmup
   await h.advanceTime(45);
   await passFallbackWarmup(h);
 
@@ -69,7 +69,7 @@ export async function existingTokenProposeVoteExecute(
  *       (fallback voting) → create deal → stake → approve deal (fallback voting) → verify active.
  *
  * Uses fallback voting path (no oracle configured). The DAC is created with short
- * oracle-publish-deadline (30s) and a few fallback-warmup blocks for fast test execution.
+ * oracle-publish-deadline (30s) and a short fallback warmup for fast test execution.
  */
 export async function setupExistingTokenDacWithDeal(h: Harness, opts: DealSetupOptions = {}): Promise<ExistingTokenDealContext> {
   const {assert, config} = h;
@@ -100,7 +100,7 @@ export async function setupExistingTokenDacWithDeal(h: Harness, opts: DealSetupO
     "--qualification", "0",
     "--execution-validity-duration", "86400",
     "--oracle-publish-deadline", "30",
-    "--fallback-warmup-blocks", String(FALLBACK_WARMUP_BLOCKS),
+    "--fallback-warmup-duration", String(FALLBACK_WARMUP_DURATION),
     "--fallback-duration", "3600",
     "--auto-delegate",
     "--auto-approve",

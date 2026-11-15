@@ -44,8 +44,8 @@ dac deal vote proposal <proposalId> <support> --deal 0x<deal>
 ```
 
 `support` is one of `true`, `false`, `1`, `0`, `yes`, `no`. Voting power is the
-voter's balance at the proposal's snapshot (a timestamp for native DAC and deal
-proposals, a block number for hybrid proposals).
+voter's balance at the proposal's snapshot. Every snapshot is a timestamp — native,
+hybrid and deal proposals alike; nothing in governance is denominated in blocks.
 
 > **Same-second votes revert.** Native and deal proposals snapshot at the creation
 > timestamp; a vote in the same second as the proposal fails with
@@ -161,7 +161,7 @@ Existing-token DACs use multi-phase voting because token holders may not have wr
        │ FallbackWarmup  │ ← `proposal begin-warmup` (wrapped-only DACs start here)
        └──────┬──────────┘
               │
-   warmup blocks passed?
+   warmup duration passed?
               │
               ▼
        ┌─────────────────┐
@@ -178,11 +178,13 @@ Existing-token DACs use multi-phase voting because token holders may not have wr
 **Emergency fallback** (`proposal trigger-fallback`) applies if the oracle is deactivated
 while a proposal is in PrimaryVoting.
 
-**The warmup ends at a block, not a time.** Triggering fallback sets
-`fallbackSnapshotBlock = block.number + fallbackWarmupBlocks`; voting opens once
-`block.number > fallbackSnapshotBlock`. While in `FallbackWarmup`, `phaseEndTime` is `0`
-— `dac proposal state` reports `phaseEndBlock` and `phaseEndTimeEstimate` instead. On a
-local chain, advancing time is not enough; you must mine blocks.
+**The warmup is a duration in seconds, like every other governance parameter.**
+Triggering fallback sets `fallbackSnapshotTime = block.timestamp +
+fallbackWarmupDuration`; voting opens once `block.timestamp > fallbackSnapshotTime`. The
+snapshot is fixed and public the moment fallback is triggered, so holders can wrap and
+delegate during warmup. While in `FallbackWarmup`, `dac proposal state` reports
+`phaseEndTime` equal to `snapshotTime` — the warmup ends at its snapshot. (On-chain,
+`phaseEndTime()` reads `0` during warmup; use `fallbackSnapshotTime()` there.)
 
 **Transitions are lazy.** The proposal's `isResolved()`, `outcome()`,
 `isExecutableNow()`, `isExecutionExpired()` and `executionDeadline()` getters are not
@@ -195,8 +197,11 @@ check `isResolved()` first (the SDK's `getProposalResolution` does both via simu
 (`vote proposal`) and a Merkle vote (`vote-merkle`) — they tally separately because
 they represent different voting bases (wrapped balance + unwrapped snapshot share).
 
-**Computing `snapshotBlock`** for `oracle publish`: typically `createdBlockNumber - 1`,
-which you can read from `indexer.proposals.snapshotReference`.
+**Computing `snapshotTime`** for `oracle publish`: it must equal the proposal's
+`primarySnapshotTime` — the creation timestamp minus one second — which you can read
+from `indexer.proposals.snapshotReference`. Build the Merkle tree from underlying
+balances at the last block whose timestamp is at or below it (on chains with sub-second
+blocks several blocks share a timestamp; take the last one).
 
 See [Existing-Token DAC Guide](../guides/existing-token-dac.md) for the full flow.
 

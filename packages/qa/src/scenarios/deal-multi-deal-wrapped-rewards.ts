@@ -5,7 +5,7 @@ import {step} from "../harness/index.js";
 import type {Harness, Scenario} from "../harness/types.js";
 import {
   existingTokenProposeVoteExecute,
-  FALLBACK_WARMUP_BLOCKS,
+  FALLBACK_WARMUP_DURATION,
   getChainTimestamp,
   mintMockToken,
   passFallbackWarmup,
@@ -172,7 +172,7 @@ export const dealMultiDealWrappedRewardsScenario: Scenario = {
       "--qualification", "0",
       "--execution-validity-duration", "86400",
       "--oracle-publish-deadline", "30",
-      "--fallback-warmup-blocks", String(FALLBACK_WARMUP_BLOCKS),
+      "--fallback-warmup-duration", String(FALLBACK_WARMUP_DURATION),
       "--fallback-duration", "3600",
       "--auto-delegate",
       "--auto-approve",

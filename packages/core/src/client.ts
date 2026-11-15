@@ -113,7 +113,7 @@ export interface DacCoreClient {
   executeDacProposal(args: {dacCell: Address; proposalId: bigint}): Promise<Hex>;
   setGovernanceOraclePublisher(args: {governanceOracle: Address; publisher: Address; allowed: boolean}): Promise<Hex>;
   deactivateGovernanceOracle(args: {governanceOracle: Address; dac: Address}): Promise<Hex>;
-  publishGovernanceOracleSnapshot(args: {governanceOracle: Address; dac: Address; proposalId: bigint; snapshotBlock: bigint; merkleRoot: Hex; totalUnderlyingVotingPower: bigint}): Promise<Hex>;
+  publishGovernanceOracleSnapshot(args: {governanceOracle: Address; dac: Address; proposalId: bigint; snapshotTime: bigint; merkleRoot: Hex; totalUnderlyingVotingPower: bigint}): Promise<Hex>;
   activateHybridPrimaryVoting(proposalAddress: Address): Promise<Hex>;
   beginHybridFallbackWarmup(proposalAddress: Address): Promise<Hex>;
   triggerHybridEmergencyFallback(proposalAddress: Address): Promise<Hex>;
@@ -620,12 +620,12 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
       return receipt.transactionHash;
     },
 
-    async publishGovernanceOracleSnapshot({governanceOracle, dac, proposalId, snapshotBlock, merkleRoot, totalUnderlyingVotingPower}) {
+    async publishGovernanceOracleSnapshot({governanceOracle, dac, proposalId, snapshotTime, merkleRoot, totalUnderlyingVotingPower}) {
       const receipt = await submitWrite({
         address: governanceOracle,
         abi: governanceOracleAbi,
         functionName: "publishSnapshot",
-        args: [dac, proposalId, snapshotBlock, merkleRoot, totalUnderlyingVotingPower],
+        args: [dac, proposalId, snapshotTime, merkleRoot, totalUnderlyingVotingPower],
       });
       return receipt.transactionHash;
     },

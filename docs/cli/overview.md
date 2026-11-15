@@ -35,12 +35,12 @@ dac
 │   ├── trigger-fallback <id>
 │   ├── activate-fallback <id>
 │   ├── vote-merkle <id> <support> <index> <amount> <proof>
-│   └── state <id>                  Read-only phase + deadlines (time and block)
+│   └── state <id>                  Read-only phase + deadlines (timestamps)
 │
 ├── oracle                          Governance oracle management
 │   ├── deploy <admin> [publisher]
 │   ├── set-publisher <publisher> <allowed>
-│   ├── publish <proposalId> <snapshotBlock> <merkleRoot> <totalVotingPower>
+│   ├── publish <proposalId> <snapshotTime> <merkleRoot> <totalVotingPower>
 │   ├── deactivate
 │   └── status
 │
