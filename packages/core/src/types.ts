@@ -60,6 +60,20 @@ export interface GovernanceStrategyConfig {
   blockingOnAllProposals: boolean;
   blockingOnHighQuorum: boolean;
   oraclePrimaryEnabled: boolean;
+  /**
+   * Wrapped votes only. Share (0 to 1e18) of a vote's snapshot weight that must still be
+   * delegated to the voter when it votes and that then stays locked for `voteLockDuration`.
+   * Zero switches retention off. Native DACs return and require zero.
+   */
+  voteRetentionPercent: bigint;
+  /** Seconds a retained share stays locked after the vote. Requires `voteRetentionPercent > 0` when non-zero. */
+  voteLockDuration: bigint;
+}
+
+/** `lockedVotes(account)` of a DAC governance token: `amount` is zero once `until` has passed. */
+export interface VoteLock {
+  amount: bigint;
+  until: bigint;
 }
 
 export interface ExistingTokenDacConfig {
@@ -204,4 +218,10 @@ export interface TransactionRequest {
   data: Hex;
   value: bigint;
   chainId: number;
+  /**
+   * Suggested gas limit, set only for calls with an on-chain gas floor (deal
+   * evaluation, capital return): they revert `InsufficientGas` under a low limit.
+   * `eth_estimateGas` finds the right value; use this when you cannot estimate.
+   */
+  gas?: bigint;
 }

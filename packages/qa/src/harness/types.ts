@@ -134,6 +134,14 @@ export interface Harness {
   submitDryRun(role: string, args: string[], opts?: CliOpts): Promise<DryRunSubmitResult>;
   /** Advance EVM time (local chain only) */
   advanceTime(seconds: number): Promise<void>;
+  /**
+   * Let one second and one block pass (local chain only; no-op elsewhere). Proposals
+   * read votes at the second before their creation and gas estimation runs against the
+   * latest block, so a write must be followed by a later-stamped block before anything
+   * that depends on it is proposed or voted. The harness ticks after every CLI write and
+   * dry-run submission; call it yourself after writes made over raw RPC.
+   */
+  tick(): Promise<void>;
   /** Mine a block (local chain only) */
   mineBlock(): Promise<void>;
   /** Wait for indexer to index up to a given block or just settle */
@@ -161,6 +169,8 @@ export interface CliOpts {
   timeoutMs?: number;
   /** Don't throw on non-zero exit */
   allowFailure?: boolean;
+  /** Skip the one-second tick after a write, to exercise same-second behaviour. */
+  noTick?: boolean;
 }
 
 export interface AssertApi {

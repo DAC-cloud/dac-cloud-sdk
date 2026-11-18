@@ -22,27 +22,65 @@ export function createHarness(config: QaConfig): Harness {
     console.log(`  [${ts}] ${message}`);
   }
 
+  // One second and one block on the local chain. Anvil automines a block per
+  // transaction and stamps it with the wall clock, so two CLI writes a few hundred
+  // milliseconds apart share a timestamp and nothing new is mined until the next
+  // transaction. The contracts read votes at the second before a proposal's creation
+  // (and gas estimation simulates against the latest block), so without this a
+  // delegate/wrap/stake followed by a proposal reverts NoVotingPower or
+  // InsufficientBalance. Live chains keep producing blocks; the contracts' own
+  // seed-all.sh ticks the same way between scripts.
+  async function tick(): Promise<void> {
+    if (config.isLocalChain) {
+      await chainAdvanceTime(config, 1);
+    }
+  }
+
+  // A CLI call that may have changed chain state: any failed call (a multi-step
+  // command can fail after its first transaction) or output that carries a tx hash.
+  function wroteToChain(args: string[], result: CliResult): boolean {
+    if (args.includes("--dry-run")) return false;
+    if (result.exitCode !== 0) return true;
+    return Object.entries(result.data).some(
+      ([key, value]) => typeof value === "string" && /^0x[0-9a-fA-F]{64}$/.test(value) && /(^txHash$|Tx$)/.test(key),
+    );
+  }
+
   async function cli(args: string[], opts?: CliOpts): Promise<CliResult> {
     log(`$ dac ${args.join(" ")}`);
-    const result = await execCli(config, args, opts);
+    let result: CliResult;
+    try {
+      result = await execCli(config, args, opts);
+    } catch (error) {
+      if (!opts?.noTick) await tick();
+      throw error;
+    }
     if (result.exitCode === 0) {
       const action = result.data.action ?? "ok";
       log(`  → ${action} (${result.durationMs}ms)`);
     } else {
       log(`  → FAILED (exit ${result.exitCode}, ${result.durationMs}ms)`);
     }
+    if (!opts?.noTick && wroteToChain(args, result)) await tick();
     return result;
   }
 
   async function cliAs(role: string, args: string[], opts?: CliOpts): Promise<CliResult> {
     log(`$ dac [as ${role}] ${args.join(" ")}`);
-    const result = await execCliAs(config, role, args, opts);
+    let result: CliResult;
+    try {
+      result = await execCliAs(config, role, args, opts);
+    } catch (error) {
+      if (!opts?.noTick) await tick();
+      throw error;
+    }
     if (result.exitCode === 0) {
       const action = result.data.action ?? "ok";
       log(`  → ${action} (${result.durationMs}ms)`);
     } else {
       log(`  → FAILED (exit ${result.exitCode}, ${result.durationMs}ms)`);
     }
+    if (!opts?.noTick && wroteToChain(args, result)) await tick();
     return result;
   }
 
@@ -70,7 +108,14 @@ export function createHarness(config: QaConfig): Harness {
     return cli(["deal", "view", resource, ...args], opts);
   }
 
-  const submitDryRun = createSubmitDryRun(config, log);
+  const submitDryRunRaw = createSubmitDryRun(config, log);
+  const submitDryRun: Harness["submitDryRun"] = async (role, args, opts) => {
+    try {
+      return await submitDryRunRaw(role, args, opts);
+    } finally {
+      if (!opts?.noTick) await tick();
+    }
+  };
 
   const assert: AssertApi = createAssertApi(currentAssertions);
 
@@ -90,6 +135,7 @@ export function createHarness(config: QaConfig): Harness {
     cliAs,
     submitDryRun,
     advanceTime,
+    tick,
     mineBlock,
     syncIndexer,
     view,

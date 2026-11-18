@@ -25,6 +25,22 @@ export function parseBoolText(value: string): boolean {
   return value === "true" || value === "1" || value === "yes";
 }
 
+/**
+ * A point in time given either as an absolute unix timestamp or as `+<seconds>` from
+ * `chainTime`. Deadlines are judged against chain time, which on a warped local chain
+ * runs ahead of the wall clock, so relative input is resolved against the chain.
+ */
+export function parseTimestampOrOffset(text: string, chainTime: bigint, label: string): bigint {
+  const trimmed = text.trim();
+  if (/^\+[0-9]+$/.test(trimmed)) {
+    return chainTime + BigInt(trimmed.slice(1));
+  }
+  if (/^[0-9]+$/.test(trimmed)) {
+    return BigInt(trimmed);
+  }
+  throw new Error(`${label} must be a unix timestamp or +<seconds> from now, got '${text}'`);
+}
+
 export function resolveDacAddressOrThrow(resolver: OptionResolver): Address {
   const value = resolver.resolveString(["cell-address", "dac-address", "dac"]);
   if (!value) {

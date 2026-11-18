@@ -39,6 +39,8 @@ fragment DacViewFields on Dac {
   blockingOnAllProposals
   blockingOnHighQuorum
   oraclePrimaryEnabled
+  voteRetentionPercent
+  voteLockDuration
   supportsMint
   supportsBurn
   supportsCapitalCall

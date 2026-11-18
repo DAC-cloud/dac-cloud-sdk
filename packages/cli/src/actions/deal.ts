@@ -3,6 +3,7 @@ import {
   CORE_DEAL_KIND,
   coreModule,
   DEAL_PROPOSAL_TYPE,
+  formatViemError,
   buildEnableDealChallengeRightProposal,
   buildStrikeOutAgentProposal,
   buildUpdateDealVotingConfigProposal,
@@ -492,7 +493,21 @@ async function cmdPropose(resolver: OptionResolver, proposalTypeRaw: string, arg
   }
 
   const {core: submitCore} = await getCoreContext();
-  const created = await submitCore.createDealManagementProposal({dealAddress, params: params!});
+  let created: Awaited<ReturnType<typeof submitCore.createDealManagementProposal>>;
+  try {
+    created = await submitCore.createDealManagementProposal({dealAddress, params: params!});
+  } catch (error) {
+    // Deal proposals read the proposer's stake votes and the stake supply at the second
+    // before their creation; these two errors are what a too-fresh stake looks like.
+    const message = formatViemError(error);
+    if (/NoVotingPower|NotEnoughBalance/.test(message)) {
+      throw new Error(
+        `${message} — Deal proposals read stake votes and the stake supply at the second before creation. `
+        + "Stake and delegate (`dac deal stake --auto-delegate`) at least one block before proposing.",
+      );
+    }
+    throw error;
+  }
 
   printJson({
     action: "deal.propose",
@@ -571,11 +586,30 @@ async function cmdEvaluate(resolver: OptionResolver, evaluatorIdText?: string): 
   }
 
   const {core, account, actor} = await makeCoreContext(resolver);
-  const txHash = await core.evaluateDeal({dealManager, dealId: resolved.dealNumericId, evaluatorId});
+
+  // Until the deal's evaluationDeadline only its own stakers may evaluate it; after it
+  // also holders of the DAC's main token or idle agent token. Say so before sending.
+  if (dacRecord.mainTokenAddress && dacRecord.agentTokenAddress) {
+    const access = await core.checkEvaluationAccess({
+      dealCell: resolved.cellAddress,
+      caller: actor,
+      mainToken: dacRecord.mainTokenAddress,
+      agentToken: dacRecord.agentTokenAddress,
+    });
+    if (!access.allowed) {
+      throw new Error(access.reason);
+    }
+  }
+
+  const result = await core.evaluateDealDetailed({dealManager, dealId: resolved.dealNumericId, evaluatorId});
   printJson({
     action: "deal.evaluate", caller: actor, dealId: resolved.id,
     dealNumericId: resolved.dealNumericId, dealAddress: resolved.dealAddress,
-    dealCell: resolved.cellAddress, dealManager, evaluatorId, txHash,
+    dealCell: resolved.cellAddress, dealManager, evaluatorId, txHash: result.txHash,
+    // The deal closed although its module's close hook failed: a warning, not a failed close.
+    closeHookFailed: result.closeHookFailed || undefined,
+    // Funding tokens the capital return could not move; repeat with `deal withdraw` later.
+    capitalReturnFailedTokens: result.failedTokens.length > 0 ? result.failedTokens : undefined,
   });
 }
 
@@ -766,7 +800,7 @@ async function cmdWithdraw(resolver: OptionResolver, dealNumericIdText: string):
     throw new Error("DAC deal manager address is missing in indexer.");
   }
   const dealManager = dacRecord.dealManagerAddress;
-  const txHash = await core.forceReturnCapital({dealManager, dealId});
+  const result = await core.forceReturnCapitalDetailed({dealManager, dealId});
 
   printJson({
     action: "deal.withdraw",
@@ -774,8 +808,28 @@ async function cmdWithdraw(resolver: OptionResolver, dealNumericIdText: string):
     dac,
     dealManager,
     dealId,
-    txHash,
+    txHash: result.txHash,
+    returned: result.returned,
+    // Tokens that could not move this time (frozen, paused, hostile). The others
+    // returned; run the command again later for these.
+    failedTokens: result.failedTokens,
   });
+}
+
+async function cmdReturnChildEquity(resolver: OptionResolver): Promise<void> {
+  const resolved = await resolveDealRecordOrThrow(resolver);
+  const dealAddress = resolved.dealAddress;
+
+  if (isDryRun(resolver)) {
+    const ctx = await makeDryRunContext(resolver);
+    const transaction = ctx.txBuilder.returnChildEquity({dealAddress});
+    printJson({action: "deal.return-child-equity", dryRun: true, deal: dealAddress, transaction});
+    return;
+  }
+
+  const {core, actor} = await makeCoreContext(resolver);
+  const txHash = await core.returnChildEquity({dealAddress});
+  printJson({action: "deal.return-child-equity", caller: actor, deal: dealAddress, dealCell: resolved.cellAddress, txHash});
 }
 
 // Full on-chain deal terms for APPROVE_DEAL voters. The DAC proposal itself binds only
@@ -856,7 +910,7 @@ async function cmdView(resolver: OptionResolver, resourceRaw?: string, id?: stri
 
   const resource = z.enum([
     "deal", "proposal", "proposals", "positions", "treasury-actions",
-    "funding-tokens", "related-contracts", "agent-deal", "agent-actions", "terms",
+    "funding-tokens", "capital-return-failures", "related-contracts", "agent-deal", "agent-actions", "terms",
   ]).catch("deal").parse(resourceRaw ?? "deal");
 
   if (resource === "deal") {
@@ -904,6 +958,13 @@ async function cmdView(resolver: OptionResolver, resourceRaw?: string, id?: stri
     const dealId = await resolveDealIdOrThrow(resolver);
     const fundingTokens = await client.deals.listFundingTokens(dealId, page);
     printJson({action: "deal.view.funding-tokens", dealId, count: fundingTokens.length, fundingTokens});
+    return;
+  }
+
+  if (resource === "capital-return-failures") {
+    const dealId = await resolveDealIdOrThrow(resolver);
+    const capitalReturnFailures = await client.deals.listCapitalReturnFailures(dealId, page);
+    printJson({action: "deal.view.capital-return-failures", dealId, count: capitalReturnFailures.length, capitalReturnFailures});
     return;
   }
 
@@ -1116,6 +1177,11 @@ Complex payloads can use --input <json> (for example update-voting-config, treas
     requirements: [
       {mode: "oneOf", options: [...DEAL_SELECTOR_OPTIONS], label: "Deal selector"},
     ],
+    notes: [
+      "Until the deal's evaluationDeadline only an agent with stake in this deal may evaluate it (NotAllowed otherwise).",
+      "After it, holders of the DAC's main token or idle agent token may as well (NotAuthorized otherwise).",
+      "An evaluation that closes the deal needs gas headroom for the close hook: estimate, or use at least 3,000,000.",
+    ],
   });
   evaluate.action(async function handleEvaluate(evaluatorId: string | undefined) {
     const resolver = await resolverFactory(this.optsWithGlobals());
@@ -1245,20 +1311,44 @@ Complex payloads can use --input <json> (for example update-voting-config, treas
     requirements: [
       {mode: "oneOf", options: ["cell-address", "dac-address"], label: "DAC selector"},
     ],
+    notes: [
+      "Each funding token returns in its own isolated step. `failedTokens` lists the ones that could not move;",
+      "the others returned and the command can be repeated. Needs gas headroom per token (estimate, or at least 3,000,000).",
+    ],
   });
   withdraw.action(async function handleWithdraw(dealNumericId: string) {
     const resolver = await resolverFactory(this.optsWithGlobals());
     await cmdWithdraw(resolver, dealNumericId);
   });
 
+  const returnChildEquity = deal.command("return-child-equity")
+    .description("Push a closed dac-deal's remaining child equity home to the DAC treasury");
+  applyOptions(returnChildEquity, [...DEAL_SELECTOR_OPTIONS]);
+  addCommandHelp(returnChildEquity, {
+    requirements: [
+      {mode: "oneOf", options: [...DEAL_SELECTOR_OPTIONS], label: "Deal selector"},
+    ],
+    notes: [
+      "DACDeal only, permissionless once the deal is closed (reverts DealIsNotClosed before).",
+      "Closing returns the child equity that is transferable; equity vote-locked in the child",
+      "(the deal voted or opened a proposal there) stays on the deal until the lock expires.",
+      "Check the lock with `dac locked-votes <dealAddress> --dac <childDac>`, then call this.",
+    ],
+  });
+  returnChildEquity.action(async function handleReturnChildEquity() {
+    const resolver = await resolverFactory(this.optsWithGlobals());
+    await cmdReturnChildEquity(resolver);
+  });
+
   const view = deal.command("view [resource] [id]").description("View deal/indexer state");
   applyOptions(view, ["deal-id", "id", "deal-address", "address", "query-limit", "query-offset", "limit", "offset"]);
   addCommandHelp(view, {
     notes: [
-      "Resources: deal, proposal, proposals, positions, treasury-actions, funding-tokens, related-contracts, agent-deal, agent-actions, terms.",
+      "Resources: deal, proposal, proposals, positions, treasury-actions, funding-tokens, capital-return-failures, related-contracts, agent-deal, agent-actions, terms.",
       "For resource=deal, provide deal id/address using positional [id], --deal-id, --deal-address, or --address.",
       "For the list resources, deal id is resolved from --deal-id or deal address options.",
       "funding-tokens lists only tokens the DAC actually settled: it is empty until the first tranche settles.",
+      "capital-return-failures lists funding tokens a capital return could not move (CapitalReturnFailed); the rest returned and the call can be repeated.",
       "agent-deal / agent-actions show an AgentDeal's host DAC, host positions and host-side action log.",
       "terms reads the full DealParams on-chain (what an APPROVE_DEAL vote actually approves) and flags a non-canonical dacFactory, an unknown dealTarget, or a rejected governanceFactory.",
     ],

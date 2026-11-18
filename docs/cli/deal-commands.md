@@ -149,6 +149,14 @@ dac deal stake 10000000000000000000000 \
 After staking pre-approval is closed, agents can still join via `request` + `propose add-stake`
 — see [Active Staking](../guides/deal-lifecycle.md#active-staking-post-approval).
 
+Staking rules: the amount must be greater than zero (`ZeroStake`), and a deal admits at
+most **100 distinct stakers over its lifetime** (`HoldersLimitReached`; `holdersCount` in
+`dac deal view deal`), on top of the deal's own `agentsLimit` and `minimalStake`. A
+liquidator appointed by `recover-deal` is exempt from all three.
+
+Stake (and delegate) at least one block before creating a deal proposal: deal proposals
+read stake votes at the second before their creation.
+
 ### `unstake`
 
 Unstake from a closed deal.
@@ -299,9 +307,10 @@ dac deal vote proposal 1 true --deal 0x<deal>
 > **Vote smallest first when quorum is close.** Once quorum is met, subsequent votes
 > are rejected. If multiple voters are participating, sort by voting power ascending.
 
-> **Same-second votes revert.** Deal proposals snapshot at the creation timestamp; a
-> vote landing in the same second fails with `ERC5805FutureLookup`. Relevant when
-> batching propose + vote.
+> **Voting opens the second after creation.** Deal proposals snapshot at the creation
+> timestamp minus one (vote weight and the stake supply are both read there); a vote
+> landing in the creation second reverts `VotingNotStarted`. Propose and vote cannot be
+> batched in one transaction, and stake added in the creation second does not vote.
 
 ### `execute <proposalId>`
 
@@ -318,12 +327,33 @@ agent-deal proposals that emitted `HostDealCreated` / `HostProposalCreated` —
 
 ### `evaluate [evaluatorId]`
 
-Trigger evaluation. Permissionless after deal deadline; any staked agent can call earlier.
+Trigger evaluation. Who may call it is decided per deal:
+
+- **Until the deal's `evaluationDeadline`**: only an agent with stake in **this** deal
+  (`StakedAgent` balance > 0). Anyone else reverts `NotAllowed` — idle agent tokens or
+  main tokens of the DAC are not enough.
+- **After `evaluationDeadline`**: stakers of the deal, plus any holder of the DAC's main
+  token or idle agent token (`NotAuthorized` otherwise).
+
+The CLI checks this before sending and explains which rule failed.
 
 ```bash
 dac deal evaluate --deal 0x<deal>
 dac deal evaluate --deal 0x<deal> --evaluator-id 0
 ```
+
+An evaluation that closes the deal guarantees the module's close hook about 1M gas and
+reverts `InsufficientGas` under a low limit; the CLI estimates, external signers should
+use at least 3,000,000 (the dry-run transaction carries that as `gas`). The deal closes
+even when the close hook fails: the output then has `closeHookFailed: true` (a warning
+on a closed deal, also `closeHookFailed` in `dac deal view deal`). Funding tokens the
+capital return could not move are listed in `capitalReturnFailedTokens`.
+
+**Evaluators measure from approval.** `approvedAt` (in `dac deal view deal`) is the
+approval timestamp. The revenue evaluator counts cycles from
+`max(evaluationStart, approvedAt)`, so no cycle is counted while the DAC was still
+voting on the deal; the milestone evaluator takes growth-mode reference prices at
+approval.
 
 **Evaluator outcomes:**
 
@@ -373,6 +403,13 @@ Force-return remaining funding capital from the deal cell to the DAC treasury. D
 dac deal withdraw 1 --dac 0x<dac>
 ```
 
+Each funding token returns in its own isolated step. The output lists `returned`
+(token, amount) and `failedTokens`: a token that could not move (frozen, paused,
+hostile) is skipped and reported while the others return, and the command can be
+repeated later. `dac deal view capital-return-failures` keeps the history. Each token
+needs about 1M gas of headroom (`InsufficientGas` otherwise): estimate, or use at least
+3,000,000.
+
 Preconditions (at least one):
 - Deal deadline has passed, **OR**
 - All agents have unstaked (for closed deals before the deadline)
@@ -384,6 +421,22 @@ Must be called by a staked agent **before** deal approval.
 
 ```bash
 dac deal link-capital-call 3 --deal 0x<deal>
+```
+
+Capital calls expire. The home DAC must approve the deal (or a later
+`request-tranche`) before the child call's expiry, so give child calls an expiry longer
+than the home DAC's voting period.
+
+### `return-child-equity`
+
+For `core:dac-deal` only, permissionless once the deal is closed. Closing sends the
+child equity home, except equity that is vote-locked in the child at that moment (the
+deal voted or opened a proposal there). That part stays on the deal; call this once the
+lock has expired.
+
+```bash
+dac locked-votes 0x<deal> --dac 0x<childDac>     # when does the lock end?
+dac deal return-child-equity --deal 0x<deal>
 ```
 
 ## Treasury Operations
@@ -472,7 +525,8 @@ dac execute <id> --dac 0x<dac>
 | `proposals` | List deal governance proposals (with challenge info) |
 | `positions` | Per-agent staking positions (stake, slash, release, claim) |
 | `treasury-actions` | Deal treasury action history |
-| `funding-tokens` | Tokens the DAC actually settled into the deal, with invested / returned amounts. Empty until the first tranche settles |
+| `funding-tokens` | Tokens the DAC actually settled into the deal, with invested / returned amounts and `returnFailed`. Empty until the first tranche settles |
+| `capital-return-failures` | Funding tokens a capital return could not move (`CapitalReturnFailed`), one row per deal, token and transaction |
 | `related-contracts` | Related contracts by role (managed treasury, child / host DAC and tokens) |
 | `agent-deal` | `core:agent-deal` only — the AgentDeal record (host DAC, host tokens) plus its host positions |
 | `agent-actions` | `core:agent-deal` only — host-side action log |

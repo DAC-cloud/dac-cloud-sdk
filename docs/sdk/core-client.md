@@ -64,6 +64,19 @@ All mutating methods route through an internal `submitWrite` helper that:
 Therefore: a tx hash returned by any `DacCoreClient` method is the hash of a **mined,
 successful** transaction. You don't need to manually check the receipt.
 
+The estimate also covers the gas floors of isolated kernel hooks. An evaluation that
+closes a deal, a capital return (per funding token) and a vote or state read on a hybrid
+proposal still awaiting its oracle each guarantee their hook a stipend and revert
+`InsufficientGas` below it, so the estimator settles above the floor. If you send these
+calls yourself with a fixed limit, use at least 3,000,000 for `evaluateDeal`,
+`forceReturnCapital` and closes; unused gas is refunded.
+
+Gas estimation simulates against the **latest block**. Proposals read votes at the
+second before their creation, so on a chain that mines only when a transaction arrives
+(anvil automine) a proposal sent right after a delegate, wrap or stake fails estimation
+with `NoVotingPower` / `InsufficientBalance` until a later-stamped block exists: mine one
+(`evm_increaseTime 1` + `evm_mine`). Live chains produce that block on their own.
+
 ## Deal Rewards by DAC Mode
 
 Both DAC modes share the same `createDealProposal` / `createDealManagementProposal` /
@@ -110,6 +123,9 @@ The client exposes 54 methods grouped below.
 | `getErc20Allowance({ token, owner, spender })` | Read allowance |
 | `getErc20Balance({ token, owner })` | Read balance |
 | `getChainTime()` | Timestamp of the latest block — the clock on-chain deadline checks run against |
+| `getVotes({ token, account })` / `getPastVotes({ token, account, timepoint })` | Current votes, and votes at a past timestamp |
+| `getLockedVotes({ token, account })` | `lockedVotes(account)` on MainToken / WrappedMainToken: `{amount, until}`, amount zero once expired |
+| `getVoteLockStatus({ token, account })` | Balance, delegate, votes, own lock, the delegate's lock and the `transferable` amount (`min(balance, votes(delegate) − locked(delegate))`) |
 
 ### DAC Governance
 
@@ -119,6 +135,8 @@ The client exposes 54 methods grouped below.
 | `voteProposal({ proposalAddress, support })` | Vote on any proposal (DAC or deal) |
 | `executeDacProposal({ dacCell, proposalId })` | Execute a passed DAC proposal |
 | `getProposalResolution({ proposalAddress })` | Simulates `isResolved()` then `outcome()`. Returns `{resolved, outcome?}` — `outcome` is undefined while unresolved |
+| `checkProposalQualification({ votesToken, assetController, creator, qualification })` | Proposal-creation qualification as the contracts measure it: creator votes and votable supply at the second before the latest block. Returns `{qualified, reason?, snapshot, pastVotes, currentVotes, votableSupply, required}` |
+| `getPastVotableSupply({ assetController, timepoint })` | `IAssetController.getPastVotableSupply`: a proposal's quorum base |
 
 > The proposal getters `isResolved()`, `outcome()`, `isExecutableNow()`,
 > `isExecutionExpired()` and `executionDeadline()` are **not `view`** — they lazily
@@ -149,22 +167,33 @@ For existing-token DACs with a GovernanceOracle.
 | `setGovernanceOraclePublisher({ oracle, publisher, allowed })` | Grant/revoke publisher role |
 | `deactivateGovernanceOracle(oracle)` | Deactivate the oracle (admin/publisher) |
 | `publishGovernanceOracleSnapshot({ governanceOracle, dac, proposalId, snapshotTime, merkleRoot, totalUnderlyingVotingPower })` | Publish Merkle snapshot; `snapshotTime` must equal the proposal's `primarySnapshotTime` |
-| `activateHybridPrimaryVoting(proposalAddress)` | Activate primary phase after snapshot |
-| `beginHybridFallbackWarmup(proposalAddress)` | Begin fallback warmup after oracle missed |
-| `triggerHybridEmergencyFallback(proposalAddress)` | Emergency fallback (oracle deactivated mid-flight) |
-| `activateHybridFallbackVoting(proposalAddress)` | Activate fallback voting after warmup |
+| `activateHybridPrimaryVoting(proposalAddress)` | Optional: records the start of primary voting once a timely snapshot exists |
+| `beginHybridFallbackWarmup(proposalAddress)` | Optional after the deadline: records the start of warmup. Reverts `NotAllowed` while a timely snapshot exists |
+| `triggerHybridEmergencyFallback(proposalAddress)` | Takes an awaiting / primary-voting proposal to a fresh warmup once the oracle is inactive; discards primary votes |
+| `activateHybridFallbackVoting(proposalAddress)` | Optional: records the start of fallback voting after the snapshot |
 | `voteMerkle({ proposalAddress, support, index, amount, proof })` | Vote with Merkle proof |
+| `checkWrappedVoteRetention({ proposalAddress, voter })` | Wrapped vote under retention: `{ok, reason?, determined, weight, retained, currentVotes, voteRetentionPercent, voteLockDuration}`. `ok: false` means the vote would revert `VotesLocked` |
 
-Every governance timepoint is a timestamp and every duration is in seconds.
-`GovernanceStrategyConfig.fallbackWarmupDuration` is no exception: triggering fallback
-sets `fallbackSnapshotTime = block.timestamp + fallbackWarmupDuration` and voting opens
-once that second has passed. `primarySnapshotTime` is the creation timestamp minus one
-second; the oracle's Merkle tree must reflect underlying balances at the last block
-whose timestamp is at or below it. All vote tokens (`MainToken`, `StakedAgent`,
-`WrappedMainToken`) run ERC-6372 `mode=timestamp` clocks, so `getPastVotes` /
-`getPastTotalSupply` (in `erc20VotesAbi`) take timestamps. The explicit
-`beginHybridFallbackWarmup` / `activateHybridFallbackVoting` calls are optional — the
-first vote (or any state read above) performs the transition lazily.
+Every governance timepoint is a timestamp and every duration is in seconds. Hybrid
+phases follow a fixed schedule: primary voting runs `duration` from the oracle
+snapshot's `publishedAt` (a snapshot published by the inclusive deadline is always
+honoured, with no activation call); otherwise warmup starts at the deadline (at creation
+in wrapped-only mode), `fallbackSnapshotTime = warmupStart + fallbackWarmupDuration`,
+and fallback voting runs `fallbackDuration` from the snapshot. Transitions are applied
+lazily by whichever transaction touches the proposal next, but the times they stamp do
+not depend on that transaction — so the on-chain `phase()` can lag. Derive the effective
+phase from the schedule: `deriveHybridPhase(proposal, now)` in `@dac-cloud/indexer`
+does it from the indexer's schedule fields.
+
+`primarySnapshotTime` is the creation timestamp minus one second; the oracle's Merkle
+tree must reflect underlying balances at the last block whose timestamp is at or below
+it. All vote tokens (`MainToken`, `StakedAgent`, `WrappedMainToken`) run ERC-6372
+`mode=timestamp` clocks, so `getPastVotes` / `getPastTotalSupply` (in `erc20VotesAbi`)
+take timestamps.
+
+`GovernanceStrategyConfig` has 14 fields: the last two, `voteRetentionPercent` and
+`voteLockDuration`, configure vote retention for wrapped votes (zero = off; native DACs
+return and require zero). Every encoding of the struct grew by two words.
 
 ### Deal Lifecycle
 
@@ -178,12 +207,17 @@ first vote (or any state read above) performs the transition lazily.
 | `getControlledAddressBudget({ dealManager, dealCell })` | Module-controlled addresses of a deal against the kernel cap: `{used, max, remaining}` |
 | `getAgentDealHost({ dealAddress })` | For a `core:agent-deal`: `{hostDac, hostAgentToken, hostMainToken}` |
 | `inviteAgentToDeal({ dealCell, invitee, grantInviteRight? })` | Whitelist an agent (pre-approval) |
-| `stakeAgentToDeal({ agentToken, dealCell, amount })` | Stake AgentTokens (pre-approval) |
+| `stakeAgentToDeal({ agentToken, dealCell, amount })` | Stake AgentTokens (pre-approval). Throws `ZeroStake` client-side for a zero amount |
+| `getDealCellStatus({ dealCell })` | `{stakeToken, approved, closed, approvedAt, holdersCount, approveDeadline, evaluationDeadline, dealDeadline}`. `holdersCount` is capped at 100 by the kernel (`GOVERNANCE_LIMITS.MAX_DEAL_HOLDERS`) |
 | `unstakeFromDeal({ dealCell })` | Unstake from a closed deal |
 | `claimMainToken({ dealCell, evaluatorId })` | Claim agent's MainToken rewards (native: minted; existing-token: transferred from treasury WMT) |
 | `claimDealRewardPool({ dealCell, evaluatorId })` | Claim deal's collective reward pool |
 | `evaluateDeal({ dealManager, dealId, evaluatorId })` | Trigger evaluation |
+| `evaluateDealDetailed(...)` | Same + `{closeHookFailed, returned, failedTokens}` decoded from the receipt |
+| `checkEvaluationAccess({ dealCell, caller, mainToken, agentToken })` | Evaluation gating: until `evaluationDeadline` only a staker of the deal (`NotAllowed`), after it also holders of main token or idle agent token (`NotAuthorized`). Returns `{allowed, reason?, isStaker, evaluationDeadline, chainTime}` |
 | `forceReturnCapital({ dealManager, dealId })` | Force-return capital after deadline |
+| `forceReturnCapitalDetailed(...)` | Same + per-token outcome `{returned: [{token, amount}], failedTokens}` (`CapitalReturned` / `CapitalReturnFailed`) |
+| `returnChildEquity({ dealAddress })` | `core:dac-deal`, permissionless once closed: pushes home child equity a vote lock held back at close |
 | `setRootCapitalCallID({ dealAddress, capitalCallId })` | Link a `core:dac-deal` to child capital call |
 | `recoverProfits({ dealAddress, token })` | Sweep non-funding tokens into deal accounting |
 
@@ -203,8 +237,12 @@ first vote (or any state read above) performs the transition lazily.
 | `depositTreasury({ dacCell, token, amount })` | Transfer + recover treasury accounting |
 | `recoverTreasury({ dacCell, token })` | Recover treasury accounting (no transfer) |
 | `recoverErc20({ dacCell, token })` | Permissionless `DACCell.recoverERC20` — credits tokens sitting on the DACCell to its treasury |
-| `fulfillCapitalCall({ dacCell, call })` | Fulfill an open capital call |
-| `claimDividend({ dacCell, proposalId, index, receiver, amount, proof })` | Permissionless dividend claim |
+| `fulfillCapitalCall({ dacCell, call })` | Fulfill an open capital call. Reverts `CapitalCallExpired` after the call's expiry |
+| `getCapitalCallExpiry({ assetController, callHash })` | Last second the call can be fulfilled; `0` = no expiry (root calls only) |
+| `claimDividend({ dacCell, proposalId, index, receiver, amount, proof })` | Permissionless dividend claim, for 365 days after the payout was executed |
+| `getDividendClaimDeadline({ assetController, proposalId })` | Last second a payout can be claimed |
+| `sweepDividend({ dacCell, proposalId })` | Permissionless after the claim window: frees the unclaimed remainder. Returns `{txHash, token, amount}` |
+| `getTreasuryBalances({ assetController, token })` | `{treasury, committed, free}` on either asset controller |
 
 ### Permit2 Treasury (deal-side)
 
@@ -240,6 +278,17 @@ first vote (or any state read above) performs the transition lazily.
 
 **Deal-scoped:** `buildUpdateDealVotingConfigProposal`, `buildStrikeOutAgentProposal`,
 `buildEnableDealChallengeRightProposal`.
+
+`buildCapitalCallProposal(recipient, treasuryToken, tokenAmount, cashAmount, expiry,
+{now?})` takes the call's `expiry` (last second it can be fulfilled) as a fifth
+argument and, given `now` (chain time), rejects an expiry that is not in the future.
+
+The voting-config builders (`buildUpdateDacVotingConfigProposal`,
+`buildUpdateDealVotingConfigProposal`, `buildUpdateGovernanceStrategyProposal`) and
+`encodeExistingTokenConfig` / `deployDac` validate against the contracts' bounds and
+throw `InvalidVotingConfig: …` naming the field. The same checks are exported as
+`validateVotingConfig`, `validateGovernanceStrategyConfig`,
+`validateNativeDefaultQuorum`, with the limits in `GOVERNANCE_LIMITS`.
 
 **Treasury / module:** `buildTreasuryDirectSpendProposal`,
 `buildTreasuryPermit2SpendProposal`, `buildTreasuryReturnCapitalProposal`,
@@ -352,15 +401,25 @@ try {
 
 `dacErrorSignatures` covers the kernel errors, including `GovernanceFactoryNotAccepted`,
 `ControlledAddressLimitReached`, `ControlledAddressNotContract`,
-`ControlledAddressHasVotingPower`, `DividendPayoutExceeded`, `PermitExpirationTooShort`.
+`ControlledAddressHasVotingPower`, `DividendPayoutExceeded`, `PermitExpirationTooShort`,
+and the errors of the November 2026 hardening round: `VotingNotStarted`, `VotesLocked`,
+`CapitalCallExpired`, `ZeroStake`, `HoldersLimitReached`, `DividendClaimWindowClosed`,
+`DividendClaimWindowOpen`, `InsufficientGas`. For those eight `formatViemError` appends a
+one-line remedy from `DAC_ERROR_HINTS` (e.g. `VotingNotStarted() — Voting opens the
+second after the proposal is created…`). A vote in a proposal's creation second used to
+surface as the token's `ERC5805FutureLookup`; it is `VotingNotStarted` now.
 
 ## Utilities
 
 ```typescript
-import { randomSalt, referralUidToSalt, percentToScale } from "@dac-cloud/core";
+import { deploymentSalt, randomSalt, referralUidToSalt, percentToScale } from "@dac-cloud/core";
 
 const salt = referralUidToSalt("campaign-42");   // deterministic
 const random = randomSalt();                      // CSPRNG bytes32
+// DAC addresses depend on the deployer: the factory deploys under
+// keccak256(abi.encode(deployer, salt)). Feed this, not the raw salt, to
+// DACDeployment.predictDACAddress. DACDeployed.salt is still the raw salt.
+const create2Salt = deploymentSalt(deployerAddress, salt);
 const fifty = percentToScale(50);                 // 500000000000000000n (50% as 1e18)
 ```
 

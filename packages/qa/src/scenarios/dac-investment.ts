@@ -5,6 +5,7 @@ import {step} from "../harness/index.js";
 import type {Harness, Scenario} from "../harness/types.js";
 import {
   buildDividendMerkleTree,
+  CAPITAL_CALL_EXPIRY,
   existingTokenProposeVoteExecute,
   FALLBACK_WARMUP_DURATION,
   getChainTimestamp,
@@ -261,6 +262,7 @@ export const dacInvestmentScenario: Scenario = {
       underlyingToken,         // treasury token
       managedEquity1,          // tokenAmount (investee main tokens)
       cashAmount1,             // cashAmount (investor funding)
+      CAPITAL_CALL_EXPIRY,     // last second the call can be fulfilled
     ]);
     await h.syncIndexer();
 
@@ -340,7 +342,7 @@ export const dacInvestmentScenario: Scenario = {
       dealAddress: dealAddress!,
       proposeArgs: [
         "propose", "capital-call",
-        dealAddress!, underlyingToken, managedEquity2, cashAmount2,
+        dealAddress!, underlyingToken, managedEquity2, cashAmount2, CAPITAL_CALL_EXPIRY,
       ],
     });
     await h.syncIndexer();
@@ -698,7 +700,10 @@ async function proposeVoteExecuteAs(
     "--config", config.configPath, "--pretty-print",
   ]);
 
-  await h.advanceTime(3700);
+  // The proposer holds the whole electorate, so its vote resolves the proposal: execute
+  // soon after rather than waiting out the voting period. An hour spent here would run
+  // down the fixed fallback window of the investor DAC's own pending proposals.
+  await h.advanceTime(100);
 
   await h.cliAs(role, [
     "execute", proposalId,

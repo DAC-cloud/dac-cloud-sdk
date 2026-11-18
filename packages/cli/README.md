@@ -95,6 +95,7 @@ dac
 │              vote-merkle, state}
 ├── oracle {deploy, set-publisher, publish, deactivate, status}
 ├── join | recover-treasury | recover-erc20 | deposit-treasury | claim-dividend
+├── sweep-dividend <proposalId> | locked-votes [account]
 ├── legal-message
 ├── view [resource] [id]
 └── deal
@@ -102,7 +103,7 @@ dac
     ├── propose | vote proposal | execute
     ├── evaluate | claim | claim-reward-pool
     ├── link-capital-call | agent-spend | recover-profits | receive-permit2
-    ├── legal-message | withdraw
+    ├── legal-message | withdraw | return-child-equity
     └── view [resource] [id]
 ```
 
@@ -130,8 +131,9 @@ dac discover                                # list DACs the wallet belongs to
 - Tokens: `mint-agent-tokens`, `mint-agent-tokens-distributor`,
   `disable-agent-distributor`, `revoke-agent-tokens`, `mint-main-tokens`,
   `burn-main-tokens`
-- Treasury / dividends: `toggle-dividends`, `dividend-payout`, `capital-call`,
-  `delegate-from-balance`
+- Treasury / dividends: `toggle-dividends`, `dividend-payout`, `capital-call`
+  (`<recipient> <treasuryToken> <tokenAmount> <cashAmount> <expiry>`; high quorum; the
+  expiry is a unix timestamp or `+<seconds>` from chain time), `delegate-from-balance`
 - Modules: `add-module`, `remove-module`, `add-evaluator`
 - Deals: `recover-deal`, `deal-message`, `challenge-deal` (alias `cast-veto-deal`)
 - Offchain: `approve-offchain-action`

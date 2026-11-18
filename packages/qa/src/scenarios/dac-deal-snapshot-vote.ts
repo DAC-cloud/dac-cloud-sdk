@@ -6,6 +6,7 @@ import {createPublicClient, http, type Hex} from "viem";
 import {step} from "../harness/index.js";
 import type {Harness, Scenario} from "../harness/types.js";
 import {
+  CAPITAL_CALL_EXPIRY,
   dealProposeVoteExecute,
   getChainTimestamp,
   FALLBACK_WARMUP_DURATION,
@@ -39,7 +40,10 @@ async function proposeVoteExecuteAs(
     "--dac", dacAddress,
     "--config", config.configPath, "--pretty-print",
   ]);
-  await h.advanceTime(3700);
+  // The proposer holds the whole electorate, so its vote resolves the proposal: execute
+  // soon after rather than waiting out the voting period. An hour spent here would run
+  // down the fixed fallback window of the investor DAC's own pending proposals.
+  await h.advanceTime(100);
   await h.cliAs(role, [
     "execute", proposalId,
     "--dac", dacAddress,
@@ -267,7 +271,7 @@ export const dacDealSnapshotVoteScenario: Scenario = {
 
     // Capital call recipient = the new DACDeal contract.
     const capitalCallNonce = await proposeVoteExecuteAs(h, "agent1", investeeDacAddress!, [
-      "propose", "capital-call", dealAddress!, underlyingToken, managedEquity, cashAmount,
+      "propose", "capital-call", dealAddress!, underlyingToken, managedEquity, cashAmount, CAPITAL_CALL_EXPIRY,
     ]);
     await h.syncIndexer();
 

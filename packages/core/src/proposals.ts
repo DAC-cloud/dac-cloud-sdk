@@ -1,5 +1,7 @@
 import {encodeAbiParameters, numberToHex, type Address, type Hex} from "viem";
+import {GOVERNANCE_STRATEGY_ABI_COMPONENTS} from "./encoding";
 import {DAC_PROPOSAL_TYPE, DEAL_PROPOSAL_TYPE} from "./selectors";
+import {validateGovernanceStrategyConfig, validateVotingConfig} from "./validation";
 import {AGENT_TOKEN_MINT_ACTION, type AgentTokenMintAction} from "./types";
 import type {DealCreationConfig, GovernanceStrategyConfig, ProposalParams, VotingConfig} from "./types";
 import type {TreasurySpendAllowance} from "./modules/core/types";
@@ -100,24 +102,44 @@ export function buildBurnMainTokensReserveProposal(amount: bigint): ProposalPara
   };
 }
 
+/**
+ * CAPITAL_CALL: an offer of `tokenAmount` main tokens to `recipient` for `cashAmount` of
+ * `treasuryToken`, open until `expiry` (a timestamp, the last second it can be fulfilled).
+ * Every governance capital call states its expiry: creation reverts `CapitalCallExpired`
+ * unless `expiry > block.timestamp`, and so do fulfilment and `getCapitalCall` after it.
+ * It needs the high quorum. Pass `now` (chain time) to check the expiry client-side.
+ */
 export function buildCapitalCallProposal(
   recipient: Address,
   treasuryToken: Address,
   tokenAmount: bigint,
   cashAmount: bigint,
+  expiry: bigint,
+  opts: {now?: bigint} = {},
 ): ProposalParams {
+  if (expiry <= 0n) {
+    throw new Error("CapitalCallExpired: a capital call needs an expiry (timestamp of the last second it can be fulfilled).");
+  }
+  if (opts.now !== undefined && expiry <= opts.now) {
+    throw new Error(`CapitalCallExpired: expiry ${expiry} must be later than chain time ${opts.now}.`);
+  }
   return {
     typ: DAC_PROPOSAL_TYPE.CAPITAL_CALL,
     target: recipient,
     i: toBytes32FromUint(tokenAmount),
     data: encodeAbiParameters(
-      [{name: "treasuryToken", type: "address"}, {name: "cashAmount", type: "uint256"}],
-      [treasuryToken, cashAmount],
+      [
+        {name: "treasuryToken", type: "address"},
+        {name: "cashAmount", type: "uint256"},
+        {name: "expiry", type: "uint256"},
+      ],
+      [treasuryToken, cashAmount, expiry],
     ),
   };
 }
 
 export function buildUpdateDacVotingConfigProposal(config: VotingConfig): ProposalParams {
+  validateVotingConfig(config, "DAC voting config");
   return {
     typ: DAC_PROPOSAL_TYPE.UPDATE_VOTING_CONFIG,
     target: ZERO_ADDRESS,
@@ -141,6 +163,7 @@ export function buildUpdateDacVotingConfigProposal(config: VotingConfig): Propos
 }
 
 export function buildUpdateDealVotingConfigProposal(config: VotingConfig): ProposalParams {
+  validateVotingConfig(config, "deal voting config");
   return {
     typ: DEAL_PROPOSAL_TYPE.UPDATE_VOTING_CONFIG,
     target: ZERO_ADDRESS,
@@ -164,6 +187,7 @@ export function buildUpdateDealVotingConfigProposal(config: VotingConfig): Propo
 }
 
 export function buildUpdateGovernanceStrategyProposal(config: GovernanceStrategyConfig): ProposalParams {
+  validateGovernanceStrategyConfig(config);
   return {
     typ: DAC_PROPOSAL_TYPE.UPDATE_GOVERNANCE_STRATEGY,
     target: ZERO_ADDRESS,
@@ -172,20 +196,7 @@ export function buildUpdateGovernanceStrategyProposal(config: GovernanceStrategy
       [{
         name: "config",
         type: "tuple",
-        components: [
-          {name: "quorumPercent", type: "uint256"},
-          {name: "highQuorumPercent", type: "uint256"},
-          {name: "blockingPercent", type: "uint256"},
-          {name: "duration", type: "uint256"},
-          {name: "qualification", type: "uint256"},
-          {name: "executionValidityDuration", type: "uint256"},
-          {name: "oraclePublishDeadline", type: "uint256"},
-          {name: "fallbackWarmupDuration", type: "uint256"},
-          {name: "fallbackDuration", type: "uint256"},
-          {name: "blockingOnAllProposals", type: "bool"},
-          {name: "blockingOnHighQuorum", type: "bool"},
-          {name: "oraclePrimaryEnabled", type: "bool"},
-        ],
+        components: GOVERNANCE_STRATEGY_ABI_COMPONENTS,
       }],
       [config],
     ),

@@ -120,11 +120,17 @@ wallet or parent contract). The capital call nonce equals the proposal ID that c
 it.
 
 ```bash
-dac propose capital-call 0x<recipient> 0x<treasury-token> 1000000000000000000000 0 \
+# <expiry>: last second the call can be fulfilled — a unix timestamp, or +<seconds> from now
+dac propose capital-call 0x<recipient> 0x<treasury-token> 1000000000000000000000 0 +2592000 \
   --dac 0x<dac>
 dac vote proposal <id> true --dac 0x<dac>
 dac execute <id> --dac 0x<dac>
 ```
+
+A capital call is an offer at a fixed price, so it carries its own expiry and needs the
+**high quorum**. After the expiry `dac join` reverts `CapitalCallExpired` and the call
+disappears from auto-selection; a long-dated call is an option on the DAC's equity, so
+show voters the expiry next to the price.
 
 The recipient fulfills the call with `dac join`:
 
@@ -180,6 +186,10 @@ Proof JSON format:
 
 `claim-dividend` is **permissionless** — anyone can submit a valid proof; tokens go to
 `receiver`. Useful for claiming on behalf of smart-contract recipients.
+
+A payout can be claimed for 365 days after it was executed
+(`dac view dividend-payouts` shows `claimDeadline`). After that, anyone can release the
+unclaimed remainder back to the free treasury with `dac sweep-dividend <proposalId>`.
 
 ## 9. Legal Wrapper (Optional)
 

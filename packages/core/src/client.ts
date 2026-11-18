@@ -19,6 +19,7 @@ import type {ProtocolManifest} from "@dac-cloud/manifests";
 import {
   agentDealAbi,
   agentTokenAbi,
+  assetControllerAbi,
   dacFactoryAbi,
   dacCellAbi,
   dealAbi,
@@ -45,14 +46,18 @@ import {
   type TxExecutor,
 } from "./erc6551";
 import {resolveSalt} from "./salt";
+import {PROPOSAL_PHASE} from "./types";
 import type {
   CapitalCall,
   DACConfig,
   DealParams,
   ExistingTokenDacConfig,
+  GovernanceStrategyConfig,
   ProposalParams,
+  VoteLock,
   VotingConfig,
 } from "./types";
+import {retainedVotes, transferableUnderVoteLock, validateNativeDefaultQuorum} from "./validation";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as const;
 
@@ -70,6 +75,13 @@ export interface DacCoreOptions {
    * protocol-level actor (staker, voter, proposer, token holder).
    */
   executor?: TxExecutor;
+  /**
+   * How often a submitted transaction's receipt is polled for, in milliseconds
+   * (default 1000). viem's own default of 4 seconds makes every write wait up to a
+   * full interval whenever the first lookup lands before the block is sealed, which
+   * is most of the cost of a write on a 2-second chain.
+   */
+  pollingIntervalMs?: number;
 }
 
 export interface DeployDacResult {
@@ -91,6 +103,78 @@ export interface DeployExistingTokenDacResult {
   governanceOracle?: Address;
   assetController?: Address;
   treasurySeedAmount?: bigint;
+}
+
+export interface CapitalReturnOutcome {
+  /** Funding tokens that reached the DAC treasury, with amounts summed per token. */
+  returned: {token: Address; amount: bigint}[];
+  /** Funding tokens that could not be returned in this transaction. */
+  failedTokens: Address[];
+}
+
+/** `DealCell` facts the hardening rules key on. */
+export interface DealCellStatus {
+  stakeToken: Address;
+  approved: boolean;
+  closed: boolean;
+  /** Approval timestamp, zero before approval. Evaluators measure from here. */
+  approvedAt: bigint;
+  /** Distinct addresses that ever staked into the deal (kernel cap: 100). */
+  holdersCount: bigint;
+  approveDeadline: bigint;
+  evaluationDeadline: bigint;
+  dealDeadline: bigint;
+}
+
+/** Vote-lock picture of one account on a DAC governance token. */
+export interface VoteLockStatus {
+  account: Address;
+  balance: bigint;
+  /** Zero address when the account has not delegated (locks do not affect it then). */
+  delegate: Address;
+  /** `getVotes(account)`: votes delegated to the account. */
+  votes: bigint;
+  /** The account's own lock. */
+  locked: VoteLock;
+  /** The lock on the account's delegate, the one that can hold its tokens back. */
+  delegateLocked: VoteLock;
+  /** How much of `balance` can move right now. */
+  transferable: bigint;
+}
+
+export interface EvaluationAccess {
+  allowed: boolean;
+  /** Why not, in the contract's terms (`NotAllowed` / `NotAuthorized`). */
+  reason?: string;
+  isStaker: boolean;
+  evaluationDeadline: bigint;
+  chainTime: bigint;
+}
+
+export interface ProposalQualification {
+  qualified: boolean;
+  reason?: string;
+  /** The second before the latest block: where a proposal created next reads votes. */
+  snapshot: bigint;
+  pastVotes: bigint;
+  currentVotes: bigint;
+  votableSupply: bigint;
+  /** Votes the creator must exceed: `votableSupply × qualification`. */
+  required: bigint;
+}
+
+export interface WrappedVoteRetention {
+  /** False when the vote would revert `VotesLocked`. */
+  ok: boolean;
+  reason?: string;
+  /** False when the voting phase (and so the snapshot) cannot be told yet. */
+  determined: boolean;
+  weight: bigint;
+  /** `ceil(weight × voteRetentionPercent)`: must still be delegated to the voter, then locked. */
+  retained: bigint;
+  currentVotes: bigint;
+  voteRetentionPercent: bigint;
+  voteLockDuration: bigint;
 }
 
 export interface DacCoreClient {
@@ -132,10 +216,26 @@ export interface DacCoreClient {
   executeReceivePermit2(args: {treasuryAddress: Address; token: Address; source: Address; amount: bigint}): Promise<Hex>;
   executeDealProposalDetailed(args: {dealAddress: Address; proposalId: bigint}): Promise<{txHash: Hex; dacProposalId?: bigint; trancheId?: bigint; childProposalId?: bigint; childVoteProposalId?: bigint; hostDealCell?: Address; hostDealId?: bigint; hostProposalId?: bigint}>;
   evaluateDeal(args: {dealManager: Address; dealId: bigint; evaluatorId: bigint}): Promise<Hex>;
+  /**
+   * `evaluateDeal` plus what the receipt says about a close: a deal closes even when its
+   * module's close hook fails (`DealCloseHookFailed`), which is a warning on a closed
+   * deal, not a failed close. Tokens the capital return could not move are listed too.
+   */
+  evaluateDealDetailed(args: {dealManager: Address; dealId: bigint; evaluatorId: bigint}): Promise<{txHash: Hex} & CapitalReturnOutcome & {closeHookFailed: boolean}>;
   forceReturnCapital(args: {dealManager: Address; dealId: bigint}): Promise<Hex>;
+  /**
+   * `forceReturnCapital` plus its per-token outcome. Each funding token returns in its own
+   * isolated step: one that could not move is reported (`CapitalReturnFailed`), the others
+   * return, and the call can be repeated for what was skipped.
+   */
+  forceReturnCapitalDetailed(args: {dealManager: Address; dealId: bigint}): Promise<{txHash: Hex} & CapitalReturnOutcome>;
   sendDacLegalWrapperMessage(args: {dacCell: Address; kind: Hex; message: Hex}): Promise<Hex>;
   sendDealLegalWrapperMessage(args: {dealManager: Address; dealId: bigint; kind: Hex; message: Hex}): Promise<Hex>;
   claimDividend(args: {dacCell: Address; proposalId: bigint; index: bigint; receiver: Address; amount: bigint; proof: Hex[]}): Promise<Hex>;
+  /** Permissionless once the payout's claim window (365 days) has closed: frees the unclaimed remainder. */
+  sweepDividend(args: {dacCell: Address; proposalId: bigint}): Promise<{txHash: Hex; token?: Address; amount?: bigint}>;
+  /** DACDeal only, permissionless once the deal is closed: pushes home child equity a vote lock held back at close. */
+  returnChildEquity(args: {dealAddress: Address}): Promise<Hex>;
   fulfillCapitalCall(args: {dacCell: Address; call: CapitalCall}): Promise<Hex>;
   depositTreasury(args: {dacCell: Address; token: Address; amount: bigint}): Promise<Hex>;
   recoverTreasury(args: {dacCell: Address; token: Address}): Promise<Hex>;
@@ -146,6 +246,40 @@ export interface DacCoreClient {
   delegateVotes(args: {token: Address; delegatee: Address}): Promise<Hex>;
   getErc20Allowance(args: {token: Address; owner: Address; spender: Address}): Promise<bigint>;
   getErc20Balance(args: {token: Address; holder: Address}): Promise<bigint>;
+  getVotes(args: {token: Address; account: Address}): Promise<bigint>;
+  /** Votes at a past timestamp (vote tokens run `mode=timestamp` clocks). */
+  getPastVotes(args: {token: Address; account: Address; timepoint: bigint}): Promise<bigint>;
+  /** `lockedVotes(account)` on MainToken / WrappedMainToken. */
+  getLockedVotes(args: {token: Address; account: Address}): Promise<VoteLock>;
+  /** Balance, votes, own and delegate locks, and the transferable amount of an account. */
+  getVoteLockStatus(args: {token: Address; account: Address}): Promise<VoteLockStatus>;
+  /** `IAssetController.getPastVotableSupply`: the quorum base at a past timestamp. */
+  getPastVotableSupply(args: {assetController: Address; timepoint: bigint}): Promise<bigint>;
+  /** Last second a capital call can be fulfilled; zero means no expiry (root calls only). */
+  getCapitalCallExpiry(args: {assetController: Address; callHash: Hex}): Promise<bigint>;
+  /** Last second a dividend payout can be claimed. */
+  getDividendClaimDeadline(args: {assetController: Address; proposalId: bigint}): Promise<bigint>;
+  /** Treasury accounting of one token on either asset controller. */
+  getTreasuryBalances(args: {assetController: Address; token: Address}): Promise<{treasury: bigint; committed: bigint; free: bigint}>;
+  getDealCellStatus(args: {dealCell: Address}): Promise<DealCellStatus>;
+  /**
+   * `DealManager.evaluateDeal` gating: until `evaluationDeadline` only a staker of the
+   * deal may evaluate (`NotAllowed` otherwise); after it also any holder of main token
+   * or idle agent token of the DAC (`NotAuthorized` otherwise).
+   */
+  checkEvaluationAccess(args: {dealCell: Address; caller: Address; mainToken: Address; agentToken: Address}): Promise<EvaluationAccess>;
+  /**
+   * Proposal-creation qualification as the contracts measure it: the creator's votes and
+   * the votable supply at the second before creation. Votes acquired in the latest
+   * block do not count yet.
+   */
+  checkProposalQualification(args: {votesToken: Address; assetController: Address; creator: Address; qualification: bigint}): Promise<ProposalQualification>;
+  /**
+   * Wrapped vote under retention on a hybrid proposal: the voter must still hold
+   * `ceil(weight × voteRetentionPercent)` votes, which the vote then locks for
+   * `voteLockDuration`. Uses the strategy frozen on the proposal.
+   */
+  checkWrappedVoteRetention(args: {proposalAddress: Address; voter: Address}): Promise<WrappedVoteRetention>;
   /**
    * AssetController behind a DACCell. Capital-call cash is pulled by the controller
    * (`safeTransferFrom(recipient, controller, cash)`), so ERC20 approvals for
@@ -189,6 +323,7 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
   const publicClient = createPublicClient({
     chain: options.chain,
     transport,
+    pollingInterval: options.pollingIntervalMs ?? 1_000,
   });
 
   const walletClient = options.account
@@ -217,6 +352,10 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
   //      ERC20Votes.delegate() were observed OOG'ing on Base Sepolia with a
   //      ~22k estimate × 1.5 = ~33k limit, because the hook callback chain
   //      needed more than the 63/64 attrition left it.
+  //      The same estimate covers the gas floors of isolated kernel hooks
+  //      (`InsufficientGas`): an evaluation that closes a deal, a capital return
+  //      and reads of a pending hybrid proposal revert below their floor, so the
+  //      estimator settles above it.
   //   3. ERC-6551 — with an executor configured the call is re-targeted to
   //      `account.execute(to, 0, data, CALL)`; the inner events still carry
   //      their emitting contract's address, so receipt decoding is unchanged.
@@ -302,6 +441,39 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
     return [result];
   }
 
+  // A TreasuryDeal can report the same token from the deal contract and from the deal
+  // cell in one transaction, so failures are keyed by token, not by log.
+  function readCapitalReturnOutcome(receipt: TransactionReceipt): CapitalReturnOutcome {
+    const returned = new Map<string, {token: Address; amount: bigint}>();
+    const failed = new Map<string, Address>();
+    for (const log of receipt.logs) {
+      try {
+        const decoded = decodeEventLog({abi: dealCellAbi, data: log.data, topics: log.topics});
+        if (decoded.eventName === "CapitalReturned") {
+          const key = decoded.args.token.toLowerCase();
+          const entry = returned.get(key) ?? {token: decoded.args.token, amount: 0n};
+          entry.amount += decoded.args.amount;
+          returned.set(key, entry);
+        } else if (decoded.eventName === "CapitalReturnFailed") {
+          failed.set(decoded.args.token.toLowerCase(), decoded.args.token);
+        }
+      } catch {
+        continue;
+      }
+    }
+    return {returned: [...returned.values()], failedTokens: [...failed.values()]};
+  }
+
+  async function readLockedVotes(token: Address, account: Address): Promise<VoteLock> {
+    const [amount, until] = await publicClient.readContract({
+      address: token,
+      abi: erc20VotesAbi,
+      functionName: "lockedVotes",
+      args: [account],
+    });
+    return {amount, until};
+  }
+
   async function readDealAcceptsGovernanceFactory(
     moduleFactory: Address,
     dealKind: Hex,
@@ -341,6 +513,7 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
     executor,
 
     async deployDac({config, salt, referralUid, deferBirthRole}) {
+      validateNativeDefaultQuorum(config.defaultQuorum);
       const resolvedSalt = resolveSalt({salt, referralUid});
 
       const receipt = await submitWrite({
@@ -687,6 +860,9 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
     },
 
     async stakeAgentToDeal({agentToken, dealCell, amount}) {
+      if (amount <= 0n) {
+        throw new Error("ZeroStake: a stake must be greater than zero.");
+      }
       const receipt = await submitWrite({
         address: agentToken,
         abi: agentTokenAbi,
@@ -905,6 +1081,38 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
       return receipt.transactionHash;
     },
 
+    async forceReturnCapitalDetailed({dealManager, dealId}) {
+      const receipt = await submitWrite({
+        address: dealManager,
+        abi: dealManagerAbi,
+        functionName: "forceReturnCapital",
+        args: [dealId],
+      });
+      return {txHash: receipt.transactionHash, ...readCapitalReturnOutcome(receipt)};
+    },
+
+    async evaluateDealDetailed({dealManager, dealId, evaluatorId}) {
+      const receipt = await submitWrite({
+        address: dealManager,
+        abi: dealManagerAbi,
+        functionName: "evaluateDeal",
+        args: [dealId, evaluatorId],
+      });
+      let closeHookFailed = false;
+      for (const log of receipt.logs) {
+        try {
+          const decoded = decodeEventLog({abi: dealCellAbi, data: log.data, topics: log.topics});
+          if (decoded.eventName === "DealCloseHookFailed") {
+            closeHookFailed = true;
+            break;
+          }
+        } catch {
+          continue;
+        }
+      }
+      return {txHash: receipt.transactionHash, closeHookFailed, ...readCapitalReturnOutcome(receipt)};
+    },
+
     async sendDacLegalWrapperMessage({dacCell, kind, message}) {
       const receipt = await submitWrite({
         address: dacCell,
@@ -931,6 +1139,39 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
         abi: dacCellAbi,
         functionName: "claimDividend",
         args: [proposalId, index, receiver, amount, proof],
+      });
+      return receipt.transactionHash;
+    },
+
+    async sweepDividend({dacCell, proposalId}) {
+      const receipt = await submitWrite({
+        address: dacCell,
+        abi: dacCellAbi,
+        functionName: "sweepDividend",
+        args: [proposalId],
+      });
+      let token: Address | undefined;
+      let amount: bigint | undefined;
+      for (const log of receipt.logs) {
+        try {
+          const decoded = decodeEventLog({abi: dacCellAbi, data: log.data, topics: log.topics});
+          if (decoded.eventName === "DividendSwept") {
+            token = decoded.args.token;
+            amount = decoded.args.amount;
+            break;
+          }
+        } catch {
+          continue;
+        }
+      }
+      return {txHash: receipt.transactionHash, token, amount};
+    },
+
+    async returnChildEquity({dealAddress}) {
+      const receipt = await submitWrite({
+        address: dealAddress,
+        abi: dealAbi,
+        functionName: "returnChildEquity",
       });
       return receipt.transactionHash;
     },
@@ -1034,6 +1275,202 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
     async getChainTime() {
       const block = await publicClient.getBlock({blockTag: "latest"});
       return block.timestamp;
+    },
+
+    async getVotes({token, account}) {
+      return publicClient.readContract({address: token, abi: erc20VotesAbi, functionName: "getVotes", args: [account]});
+    },
+
+    async getPastVotes({token, account, timepoint}) {
+      return publicClient.readContract({address: token, abi: erc20VotesAbi, functionName: "getPastVotes", args: [account, timepoint]});
+    },
+
+    async getLockedVotes({token, account}) {
+      return readLockedVotes(token, account);
+    },
+
+    async getVoteLockStatus({token, account}) {
+      const [balance, delegate, votes, locked] = await Promise.all([
+        publicClient.readContract({address: token, abi: erc20Abi, functionName: "balanceOf", args: [account]}),
+        publicClient.readContract({address: token, abi: erc20VotesAbi, functionName: "delegates", args: [account]}),
+        publicClient.readContract({address: token, abi: erc20VotesAbi, functionName: "getVotes", args: [account]}),
+        readLockedVotes(token, account),
+      ]);
+      if (delegate === ZERO_ADDRESS) {
+        // Not delegated: the tokens carry no votes, so no lock can hold them.
+        return {account, balance, delegate, votes, locked, delegateLocked: {amount: 0n, until: 0n}, transferable: balance};
+      }
+      const selfDelegated = delegate.toLowerCase() === account.toLowerCase();
+      const [delegateVotes, delegateLocked] = selfDelegated
+        ? [votes, locked]
+        : await Promise.all([
+            publicClient.readContract({address: token, abi: erc20VotesAbi, functionName: "getVotes", args: [delegate]}),
+            readLockedVotes(token, delegate),
+          ]);
+      return {
+        account,
+        balance,
+        delegate,
+        votes,
+        locked,
+        delegateLocked,
+        transferable: transferableUnderVoteLock({balance, delegateVotes, delegateLocked: delegateLocked.amount}),
+      };
+    },
+
+    async getPastVotableSupply({assetController, timepoint}) {
+      return publicClient.readContract({address: assetController, abi: assetControllerAbi, functionName: "getPastVotableSupply", args: [timepoint]});
+    },
+
+    async getCapitalCallExpiry({assetController, callHash}) {
+      return publicClient.readContract({address: assetController, abi: assetControllerAbi, functionName: "getCapitalCallExpiry", args: [callHash]});
+    },
+
+    async getDividendClaimDeadline({assetController, proposalId}) {
+      return publicClient.readContract({address: assetController, abi: assetControllerAbi, functionName: "dividendClaimDeadline", args: [proposalId]});
+    },
+
+    async getTreasuryBalances({assetController, token}) {
+      const [treasury, committed, free] = await Promise.all([
+        publicClient.readContract({address: assetController, abi: assetControllerAbi, functionName: "treasuryBalance", args: [token]}),
+        publicClient.readContract({address: assetController, abi: assetControllerAbi, functionName: "committedBalance", args: [token]}),
+        publicClient.readContract({address: assetController, abi: assetControllerAbi, functionName: "freeBalance", args: [token]}),
+      ]);
+      return {treasury, committed, free};
+    },
+
+    async getDealCellStatus({dealCell}) {
+      const read = <T extends "stakeToken" | "isApproved" | "isClosed" | "approvedAt" | "holdersCount" | "approveDeadline" | "evaluationDeadline" | "dealDeadline">(functionName: T) =>
+        publicClient.readContract({address: dealCell, abi: dealCellAbi, functionName});
+      const [stakeToken, approved, closed, approvedAt, holdersCount, approveDeadline, evaluationDeadline, dealDeadline] = await Promise.all([
+        read("stakeToken"),
+        read("isApproved"),
+        read("isClosed"),
+        read("approvedAt"),
+        read("holdersCount"),
+        read("approveDeadline"),
+        read("evaluationDeadline"),
+        read("dealDeadline"),
+      ]);
+      return {stakeToken, approved, closed, approvedAt, holdersCount, approveDeadline, evaluationDeadline, dealDeadline};
+    },
+
+    async checkEvaluationAccess({dealCell, caller, mainToken, agentToken}) {
+      const [stakeToken, evaluationDeadline, block] = await Promise.all([
+        publicClient.readContract({address: dealCell, abi: dealCellAbi, functionName: "stakeToken"}),
+        publicClient.readContract({address: dealCell, abi: dealCellAbi, functionName: "evaluationDeadline"}),
+        publicClient.getBlock({blockTag: "latest"}),
+      ]);
+      const chainTime = block.timestamp;
+      const stake = await publicClient.readContract({address: stakeToken, abi: erc20Abi, functionName: "balanceOf", args: [caller]});
+      if (stake > 0n) {
+        return {allowed: true, isStaker: true, evaluationDeadline, chainTime};
+      }
+      if (evaluationDeadline >= chainTime) {
+        return {
+          allowed: false,
+          isStaker: false,
+          evaluationDeadline,
+          chainTime,
+          reason: `NotAllowed: until the deal's evaluationDeadline (${evaluationDeadline}, chain time ${chainTime}) only an agent `
+            + `with stake in this deal can evaluate it. ${caller} holds no stake in the deal.`,
+        };
+      }
+      const [mainBalance, idleAgent] = await Promise.all([
+        publicClient.readContract({address: mainToken, abi: erc20Abi, functionName: "balanceOf", args: [caller]}),
+        publicClient.readContract({address: agentToken, abi: agentTokenAbi, functionName: "qualifiedBalanceOf", args: [caller]}),
+      ]);
+      if (mainBalance === 0n && idleAgent === 0n) {
+        return {
+          allowed: false,
+          isStaker: false,
+          evaluationDeadline,
+          chainTime,
+          reason: `NotAuthorized: past the evaluationDeadline a deal can be evaluated by its stakers and by holders of the DAC's `
+            + `main token or idle agent token. ${caller} holds none of them.`,
+        };
+      }
+      return {allowed: true, isStaker: false, evaluationDeadline, chainTime};
+    },
+
+    async checkProposalQualification({votesToken, assetController, creator, qualification}) {
+      const block = await publicClient.getBlock({blockTag: "latest"});
+      // A transaction sent now lands in a later block, whose `block.timestamp - 1` is at
+      // least the latest block's timestamp minus one; that is also all a simulation sees.
+      const snapshot = block.timestamp - 1n;
+      const [pastVotes, currentVotes, votableSupply] = await Promise.all([
+        publicClient.readContract({address: votesToken, abi: erc20VotesAbi, functionName: "getPastVotes", args: [creator, snapshot]}),
+        publicClient.readContract({address: votesToken, abi: erc20VotesAbi, functionName: "getVotes", args: [creator]}),
+        publicClient.readContract({address: assetController, abi: assetControllerAbi, functionName: "getPastVotableSupply", args: [snapshot]}),
+      ]);
+      const required = votableSupply * qualification / 10n ** 18n;
+      const base = {snapshot, pastVotes, currentVotes, votableSupply, required};
+      if (votableSupply === 0n) {
+        return {
+          ...base,
+          qualified: false,
+          reason: `NoVotingPower: the DAC had no votable supply at ${snapshot} (the second before the latest block). `
+            + "Proposals read votes one second back: fund, delegate or wrap at least one block before proposing.",
+        };
+      }
+      if (pastVotes <= required) {
+        const fresh = currentVotes > required;
+        return {
+          ...base,
+          qualified: false,
+          reason: fresh
+            ? `InsufficientBalance: ${creator} holds ${currentVotes} votes now but had ${pastVotes} at ${snapshot}, the second `
+              + `before the latest block (needs more than ${required}). Votes acquired in the latest block count from the next one: retry then.`
+            : `InsufficientBalance: ${creator} had ${pastVotes} delegated votes at ${snapshot} and needs more than ${required} `
+              + "(votable supply × qualification; with qualification 0 one unit of delegated votes is still required).",
+        };
+      }
+      return {...base, qualified: true};
+    },
+
+    async checkWrappedVoteRetention({proposalAddress, voter}) {
+      const read = <T extends "phase" | "wrappedToken" | "primarySnapshotTime" | "fallbackSnapshotTime" | "getStrategy">(functionName: T) =>
+        publicClient.readContract({address: proposalAddress, abi: hybridDacManagementProposalAbi, functionName});
+      const [phase, wrappedToken, primarySnapshotTime, fallbackSnapshotTime, strategy, block] = await Promise.all([
+        read("phase"),
+        read("wrappedToken"),
+        read("primarySnapshotTime"),
+        read("fallbackSnapshotTime"),
+        read("getStrategy") as Promise<GovernanceStrategyConfig>,
+        publicClient.getBlock({blockTag: "latest"}),
+      ]);
+      const {voteRetentionPercent, voteLockDuration} = strategy;
+      const currentVotes = await publicClient.readContract({address: wrappedToken, abi: erc20VotesAbi, functionName: "getVotes", args: [voter]});
+      const none = {weight: 0n, retained: 0n, currentVotes, voteRetentionPercent, voteLockDuration};
+      if (voteRetentionPercent === 0n) {
+        return {...none, ok: true, determined: true};
+      }
+
+      // The recorded phase can lag the schedule; only snapshots that are already fixed
+      // and in the past can be priced.
+      let snapshot: bigint | undefined;
+      if (phase === PROPOSAL_PHASE.PRIMARY_VOTING) {
+        snapshot = primarySnapshotTime;
+      } else if (phase === PROPOSAL_PHASE.FALLBACK_VOTING
+        || (phase === PROPOSAL_PHASE.FALLBACK_WARMUP && fallbackSnapshotTime > 0n && block.timestamp > fallbackSnapshotTime)) {
+        snapshot = fallbackSnapshotTime;
+      }
+      if (snapshot === undefined || snapshot >= block.timestamp) {
+        return {...none, ok: true, determined: false};
+      }
+
+      const weight = await publicClient.readContract({address: wrappedToken, abi: erc20VotesAbi, functionName: "getPastVotes", args: [voter, snapshot]});
+      const retained = retainedVotes(weight, voteRetentionPercent);
+      const result = {weight, retained, currentVotes, voteRetentionPercent, voteLockDuration, determined: true};
+      if (currentVotes < retained) {
+        return {
+          ...result,
+          ok: false,
+          reason: `VotesLocked: this DAC retains ${voteRetentionPercent} (1e18 = 100%) of a wrapped vote. ${voter} voted weight is ${weight} `
+            + `at the snapshot, so ${retained} votes must still be delegated to it now; it holds ${currentVotes}.`,
+        };
+      }
+      return {...result, ok: true};
     },
 
     async getDealGovernanceFactory({moduleFactory}) {

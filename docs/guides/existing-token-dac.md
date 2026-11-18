@@ -77,6 +77,7 @@ Key flags:
 | `--fallback-duration` | Window during which fallback voting is open |
 | `--oracle-primary-enabled` | Set true if oracle voting is primary (else fallback-only) |
 | `--blocking-on-all-proposals` / `--blocking-on-high-quorum` | Apply blocking percent rule selectively |
+| `--vote-retention-percent` / `--vote-lock-duration` | Vote retention (default off): the share of a wrapped vote's weight the voter must still hold when voting, and how many seconds that share then stays locked. A thin wrapped float with a short warmup and no retention is the configuration to avoid: capital can wrap, vote and leave |
 | `--auto-approve` | Approve underlying ERC20 to wrapper before treasury seeding |
 
 > **Constraint:** if `blockingPercent = 0`, both `blockingOnAllProposals` and
@@ -99,6 +100,16 @@ To unwrap:
 dac unwrap --amount 250000000000000000000 --dac 0x<dac>
 ```
 
+An unwrap (like a transfer or re-delegation) reverts `VotesLocked` when it would take
+the votes of your delegate below a live vote lock — your own lock from opening a
+proposal or casting a retained vote, or the lock of the account you delegated to.
+`dac locked-votes 0x<account> --dac 0x<dac>` shows the lock and what can move.
+
+A DAC has no votable supply until someone other than the treasury has wrapped: the
+treasury seed is controlled and does not vote. Proposals (including the approval
+proposal `deal create` opens) revert `NoVotingPower` until a holder wrapped at least one
+block earlier.
+
 > Founders need to wrap to acquire voting power — `create-existing-token` does **not**
 > allocate tokens to the founder. Pair `--auto-delegate` at creation with a follow-up
 > `wrap` to be able to propose immediately.
@@ -120,7 +131,9 @@ dac propose mint-agent-tokens 100000000000000000000000 0x<recipient> --dac 0x<da
 dac oracle publish <proposalId> <snapshotTime> 0x<merkleRoot> <totalVotingPower> \
   --governance-oracle 0x<oracle>
 
-# 3. Activate primary voting
+# 3. (optional) Record the start of primary voting. A snapshot published by the
+#    deadline is honoured without it: primary voting runs voting-duration from the
+#    publication time, so publish as early as possible.
 dac proposal activate-primary <proposalId> --dac 0x<dac>
 
 # 4. Wrapped holders vote directly
@@ -142,34 +155,44 @@ dac execute <proposalId> --dac 0x<dac>
 ### Fallback Path: Oracle Misses Deadline
 
 ```bash
-# 1. (after oraclePublishDeadline) Begin fallback warmup
+# 1. (optional, after oraclePublishDeadline) Record the start of fallback warmup.
+#    Warmup starts AT THE DEADLINE whenever this is called, or never called at all.
 dac proposal begin-warmup <proposalId> --dac 0x<dac>
 
-# 2. Once block.timestamp > fallbackSnapshotTime (trigger time + fallback-warmup-duration),
-#    fallback voting can be activated. The first vote performs the transition
-#    lazily, so this call is optional.
-dac proposal activate-fallback <proposalId> --dac 0x<dac>   # optional
+# 2. (optional) Once block.timestamp > fallbackSnapshotTime (deadline +
+#    fallback-warmup-duration), record the start of fallback voting. Any vote does
+#    the same.
+dac proposal activate-fallback <proposalId> --dac 0x<dac>
 
-# 3. Wrapped holders vote
+# 3. Wrapped holders vote, inside the window
+#    [fallbackSnapshotTime, fallbackSnapshotTime + fallback-duration]
 dac vote proposal <proposalId> true --dac 0x<dac>
 
 # 4. Execute
 dac execute <proposalId> --dac 0x<dac>
 ```
 
-> **The warmup ends at its snapshot time.** During `FallbackWarmup`, `dac proposal
-> state` reports `phaseEndTime` equal to `snapshotTime` (the fallback snapshot, trigger
-> time + warmup). Holders can wrap and delegate until then; wrapped balances at that
-> second are the fallback electorate. On a local chain, advance time past it.
+> **The schedule is fixed.** Warmup starts at the oracle deadline (at creation for a
+> wrapped-only DAC), the fallback snapshot is its last second, and fallback voting runs
+> `fallback-duration` from the snapshot — whether or not anyone called the transition
+> commands. Holders can wrap and delegate until the snapshot; wrapped votes at that
+> second are the fallback electorate. A vote after the window reverts `VotingEnded` and
+> the proposal resolves with whatever was cast, so vote inside it. On a local chain,
+> advance time past the snapshot (not past the window) before voting.
 > Wrapped-only DACs (no oracle) skip step 1: their proposals start in `FallbackWarmup`.
 
 ### Emergency Fallback
 
-If the oracle is deactivated while a proposal is in PrimaryVoting:
+Deactivating the oracle does not move open proposals: a snapshot published in time
+stays binding. For each proposal that is awaiting its oracle or in primary voting:
 
 ```bash
 dac proposal trigger-fallback <proposalId> --dac 0x<dac>
 ```
+
+Primary votes are discarded and a fresh, public warmup starts at the trigger time. A
+proposal without a timely snapshot can instead be sent to warmup at once with
+`proposal begin-warmup`.
 
 ## 5. Inspect Proposal State
 
@@ -177,9 +200,13 @@ dac proposal trigger-fallback <proposalId> --dac 0x<dac>
 dac proposal state <proposalId> --dac 0x<dac>
 ```
 
-Returns current phase as reported by the indexer (`AWAITING_ORACLE_SNAPSHOT`, `PRIMARY_VOTING`,
-`FALLBACK_WARMUP`, `FALLBACK_VOTING`, `RESOLVED`), the phase's `snapshotTime` and deadline
-(`phaseEndTime`) as timestamps, vote tallies, and whether execution is allowed.
+Returns `currentPhase` — the last phase recorded on-chain (`AWAITING_ORACLE_SNAPSHOT`,
+`PRIMARY_VOTING`, `FALLBACK_WARMUP`, `FALLBACK_VOTING`, `RESOLVED`) — and `effectivePhase`,
+where the schedule puts the proposal at chain time (it adds `VOTING_ENDED` for a window
+that has passed but has not been resolved by a transaction yet). Transitions are applied
+lazily, so the two differ whenever nobody touched the proposal; use `effectivePhase`,
+`votingOpen` and the `schedule` block for timelines and alerts. Vote tallies, the
+recorded phase's `snapshotTime` / `phaseEndTime` and execution status are included.
 
 If the votable supply at a phase's snapshot is zero, the proposal resolves as rejected
 and `resolvedWithoutElectorate` is `true`.

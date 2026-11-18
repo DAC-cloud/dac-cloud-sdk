@@ -16,7 +16,8 @@ export interface ExistingTokenDealContext extends DealContext {
  *
  * Key difference from native `proposeVoteExecute`: a wrapped-only proposal starts in
  * FallbackWarmup, which ends at the fallback snapshot time. We advance past it before
- * the first vote, which lazily transitions the proposal to FallbackVoting.
+ * the first vote, which lazily transitions the proposal to FallbackVoting. The voting
+ * window itself is fixed: [snapshot, snapshot + fallback duration].
  *
  * Assumes the DAC was created with --fallback-warmup-duration FALLBACK_WARMUP_DURATION.
  */
@@ -41,7 +42,7 @@ export async function existingTokenProposeVoteExecute(
   await h.advanceTime(45);
   await passFallbackWarmup(h);
 
-  // Vote — first vote auto-transitions from AwaitingOracleSnapshot → FallbackVoting
+  // Vote: applies the pending FallbackWarmup → FallbackVoting transition itself
   await h.cli([
     "vote", "proposal", proposalId, "true",
     "--dac", dacAddress,
@@ -49,8 +50,12 @@ export async function existingTokenProposeVoteExecute(
     "--pretty-print",
   ]);
 
-  // Advance past voting duration (3600s)
-  await h.advanceTime(3700);
+  // The default wallet holds the whole wrapped electorate here, so its vote meets quorum
+  // and resolves the proposal on the spot. Execute soon after instead of waiting out the
+  // voting period: fallback windows are fixed on the schedule (snapshot + fallback
+  // duration), and an hour spent here would close the window of any other proposal that
+  // is already open on this DAC, such as a deal's approval.
+  await h.advanceTime(100);
 
   await h.cli([
     "execute", proposalId,

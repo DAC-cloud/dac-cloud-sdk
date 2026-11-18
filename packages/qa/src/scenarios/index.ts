@@ -34,6 +34,8 @@ import {agentDealHostRewardsScenario} from "./agent-deal-host-rewards.js";
 import {hybridFallbackPathsScenario} from "./hybrid-fallback-paths.js";
 import {dealGovernanceTogglesScenario} from "./deal-governance-toggles.js";
 import {tbaAgentLifecycleScenario} from "./tba-agent-lifecycle.js";
+import {governanceHardeningScenario} from "./governance-hardening.js";
+import {hybridVoteRetentionScenario} from "./hybrid-vote-retention.js";
 
 export const ALL_SCENARIOS: Scenario[] = [
   existingTokenDacScenario,
@@ -71,6 +73,8 @@ export const ALL_SCENARIOS: Scenario[] = [
   hybridFallbackPathsScenario,
   dealGovernanceTogglesScenario,
   tbaAgentLifecycleScenario,
+  governanceHardeningScenario,
+  hybridVoteRetentionScenario,
 ];
 
 export {
@@ -109,4 +113,6 @@ export {
   hybridFallbackPathsScenario,
   dealGovernanceTogglesScenario,
   tbaAgentLifecycleScenario,
+  governanceHardeningScenario,
+  hybridVoteRetentionScenario,
 };

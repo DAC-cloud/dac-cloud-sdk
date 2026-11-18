@@ -1,7 +1,7 @@
 import {createPublicClient, erc20Abi, http, type Address} from "viem";
 import {step} from "../harness/index.js";
 import type {Harness, Scenario} from "../harness/types.js";
-import {mintMockToken, proposeVoteExecute, resolveUnderlyingToken} from "./fixtures/index.js";
+import {CAPITAL_CALL_EXPIRY, mintMockToken, proposeVoteExecute, resolveUnderlyingToken} from "./fixtures/index.js";
 
 /**
  * Scenario: Capital Call with Cash (EOA recipient via `dac join`)
@@ -132,7 +132,7 @@ export const dacCapitalCallCashScenario: Scenario = {
 
     await step(h, "propose-capital-call", async () => {
       proposalId = await proposeVoteExecute(h, dacAddress!, [
-        "propose", "capital-call", investor, treasuryToken, tokenAmount, cashAmount,
+        "propose", "capital-call", investor, treasuryToken, tokenAmount, cashAmount, CAPITAL_CALL_EXPIRY,
       ]);
       assert.defined(proposalId, "capital-call proposal id");
       h.log(`Capital call proposal ${proposalId} executed (nonce == proposal id)`);

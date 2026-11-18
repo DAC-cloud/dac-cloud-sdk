@@ -1,6 +1,7 @@
 import {step} from "../harness/index.js";
 import type {Harness, Scenario} from "../harness/types.js";
 import {
+  buildVotingPowerMerkleTree,
   FALLBACK_WARMUP_DURATION,
   mintMockToken,
   passFallbackWarmup,
@@ -17,6 +18,9 @@ import {
  * gone, and the explicit phase-transition commands that drive it:
  *
  *   1. Oracle-primary DAC created with an oracle; `oracle set-publisher` + `oracle status`
+ *   1b. A snapshot published in time binds the proposal without any activation call:
+ *      past the deadline `begin-warmup` is refused, the schedule puts the proposal in
+ *      primary voting while the recorded phase still says "awaiting", and a vote works
  *   2. Publisher misses the deadline → `proposal begin-warmup` (rejected before the
  *      deadline), FallbackWarmup ends at its snapshot time (phaseEndTime == snapshotTime,
  *      trigger time + warmup), `proposal activate-fallback` (rejected before the snapshot
@@ -141,6 +145,73 @@ export const hybridFallbackPathsScenario: Scenario = {
     }
 
     // ══════════════════════════════════════════════════════════════
+    // PHASE 1b: a timely snapshot is honoured without activation
+    // ══════════════════════════════════════════════════════════════
+
+    const timelyId = await propose("200000000000000000000");
+    const timelyTree = buildVotingPowerMerkleTree([
+      {voter: founder.address as `0x${string}`, amount: 1000000000000000000000n},
+      {voter: spare.address as `0x${string}`, amount: 1000000000000000000n},
+    ]);
+
+    await step(h, "publish-in-time-without-activating", async () => {
+      const state = await proposalState(timelyId);
+      const schedule = state.schedule as Record<string, unknown>;
+      assert.equal(state.effectivePhase, "AWAITING_ORACLE_SNAPSHOT", "awaiting the oracle after creation");
+      const cli = await h.cli([
+        "oracle", "publish", timelyId, String(schedule.primarySnapshotTime), timelyTree.root, String(timelyTree.totalVotingPower),
+        "--governance-oracle", oracleAddress!, "--dac", dacAddress!,
+        "--config", config.configPath, "--pretty-print",
+      ]);
+      assert.defined(cli.data.txHash, "snapshot published before the deadline");
+      return {cli, command: ["oracle", "publish"], indexerSnapshot: state};
+    });
+
+    await h.advanceTime(oraclePublishDeadline + 10);
+
+    await step(h, "timely-snapshot-binds-after-deadline", async () => {
+      // Nobody activated primary voting and the deadline has passed. The snapshot was
+      // published in time, so the proposal is in primary voting, not on its way to fallback.
+      const cli = await h.cli([
+        "proposal", "begin-warmup", timelyId, "--dac", dacAddress!,
+        "--config", config.configPath, "--pretty-print",
+      ], {allowFailure: true});
+      assert.notEqual(cli.exitCode, 0, "fallback warmup is refused while a timely snapshot exists");
+      assert.includes(String(cli.data.error ?? cli.stdout), "NotAllowed", "reverts NotAllowed");
+
+      const state = await proposalState(timelyId);
+      const schedule = state.schedule as Record<string, unknown>;
+      assert.equal(state.currentPhase, "AWAITING_ORACLE_SNAPSHOT", "recorded phase lags: no transaction touched the proposal");
+      assert.equal(state.effectivePhase, "PRIMARY_VOTING", "schedule: primary voting since the snapshot was published");
+      assert.equal(state.votingOpen, true, "voting is open");
+      assert.equal(
+        String(schedule.primaryVotingEndTime),
+        String(BigInt(String(schedule.oracleSnapshotPublishedAt)) + 3600n),
+        "primary voting runs voting-duration from the publication time",
+      );
+      return {cli, command: ["proposal", "begin-warmup", "(timely snapshot)"], indexerSnapshot: state};
+    });
+
+    await step(h, "vote-without-activation", async () => {
+      // The vote applies the pending transition itself, with the scheduled times.
+      const voteCli = await h.cli([
+        "proposal", "vote-merkle", timelyId, "true", "0", "1000000000000000000000", timelyTree.proofs[0].join(","),
+        "--dac", dacAddress!, "--config", config.configPath, "--pretty-print",
+      ]);
+      assert.defined(voteCli.data.txHash, "merkle vote accepted without activate-primary");
+      await h.advanceTime(10);
+      const cli = await h.cli([
+        "execute", timelyId, "--dac", dacAddress!,
+        "--config", config.configPath, "--pretty-print",
+      ]);
+      assert.defined(cli.data.txHash, "execute tx");
+      const state = await proposalState(timelyId);
+      assert.equal(state.executed, true, "proposal executed through primary voting");
+      assert.truthy(BigInt(String(state.merkleVoteCount ?? "0")) > 0n, "merkle vote counted");
+      return {cli, command: ["vote-merkle + execute"], indexerSnapshot: state};
+    });
+
+    // ══════════════════════════════════════════════════════════════
     // PHASE 2: publisher misses the deadline
     // ══════════════════════════════════════════════════════════════
 
@@ -182,6 +253,10 @@ export const hybridFallbackPathsScenario: Scenario = {
         "fallback snapshot time = warmup start + fallbackWarmupDuration (seconds)",
       );
       assert.equal(String(state.phaseEndTime), String(state.snapshotTime), "warmup ends at the fallback snapshot time");
+      // Warmup starts at the oracle deadline, not when begin-warmup happened to be called.
+      const missedSchedule = state.schedule as Record<string, unknown>;
+      assert.equal(String(warmupStart), String(missedSchedule.oracleSnapshotDeadline), "warmup started at the oracle deadline (scheduled time)");
+      assert.equal(state.effectivePhase, "FALLBACK_WARMUP", "schedule agrees: fallback warmup");
       assert.equal(state.phaseEndBlock, undefined, "no block-denominated phase end");
       assert.equal(state.snapshotBlock, undefined, "no block-denominated snapshot");
       return {cli, command: ["proposal", "begin-warmup"], indexerSnapshot: state};

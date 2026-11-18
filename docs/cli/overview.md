@@ -49,6 +49,8 @@ dac
 ├── recover-erc20                   Credit tokens on the DACCell to treasury (permissionless)
 ├── deposit-treasury                Donate ERC20 to DAC treasury (transfer + recover-erc20)
 ├── claim-dividend <proofFile>      Claim Merkle-tree dividends
+├── sweep-dividend <proposalId>     Free a payout's unclaimed remainder after its claim window
+├── locked-votes [account]          Votes, vote locks and transferable balance (read-only)
 │
 ├── legal-message <messageFile>     Send legal-wrapper message via DACCell
 │
@@ -77,6 +79,7 @@ dac
     │
     ├── legal-message [dealNumericId] <messageFile>   Send legal-wrapper message via DealManager
     ├── withdraw <dealNumericId>    Force return capital after deadline
+    ├── return-child-equity         Push a closed dac-deal's remaining child equity home
     │
     └── view [resource] [id]        Query deal state (indexer; `terms` reads on-chain)
 ```

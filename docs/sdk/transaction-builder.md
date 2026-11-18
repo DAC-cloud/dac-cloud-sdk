@@ -47,9 +47,18 @@ interface TransactionRequest {
   to: `0x${string}`;
   data: `0x${string}`;
   value: bigint;
-  // gas fields are omitted — the signer should estimate
+  // Gas is left to the signer to estimate, except for calls with an on-chain gas
+  // floor (evaluateDeal, forceReturnCapital): those carry a suggested limit of
+  // 3,000,000 (HOOKED_CALL_GAS_LIMIT), because they revert InsufficientGas under a
+  // low limit. Estimating still gives the tightest value.
+  gas?: bigint;
 }
 ```
+
+The builder also has `sweepDividend({dacCell, proposalId})` and
+`returnChildEquity({dealAddress})`, mirroring the client. `deployDac`,
+`deployExistingTokenDac` and `stakeAgentToDeal` validate their input the same way the
+client does (`InvalidVotingConfig`, `ZeroStake`) before encoding.
 
 For methods that produce multiple transactions (e.g. `wrapMainToken` may need
 `approveErc20` first), the builder returns an array:

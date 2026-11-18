@@ -9,6 +9,7 @@ export * from "./selectors";
 export * from "./tx-builder";
 export * from "./types";
 export * from "./salt";
+export * from "./validation";
 export * as coreModule from "./modules/core";
 export {
   VENUE_SNAPSHOT_V1,

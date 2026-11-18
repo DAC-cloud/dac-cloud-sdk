@@ -26,14 +26,18 @@ contracts. Exports:
   `CORE_AGENT_DEAL_PROPOSAL_TYPE`.
 - **Types** — `DACConfig`, `NativeDacConfig`, `ExistingTokenDacConfig`,
   `GovernanceStrategyConfig`, `VotingConfig`, `DealCreationConfig`, `DealParams`,
-  `CapitalCall`, `HybridProposalState`, `PROPOSAL_PHASE`, `ASSET_CAPABILITY`, …
+  `CapitalCall`, `VoteLock`, `HybridProposalState`, `PROPOSAL_PHASE`, `ASSET_CAPABILITY`, …
 - **`coreModule` namespace** — JSON parsers and encoders for the core module's
   evaluator configs (milestones, revenue), deal configs (permit2-treasury, dac-deal,
   agent-deal),
   plus Snapshot.org ERC-1271 helpers (`computeSnapshotV1FinalHash`, `SNAPSHOT_VOTE_EIP712`).
-- **Utilities** — `formatViemError`, `randomSalt`, `referralUidToSalt`,
-  `percentToScale`/`scaleToPercent` (1e18 mantissa math), `encodeExistingTokenConfig`,
-  `encodeDealParams`/`decodeDealParams`.
+- **Utilities** — `formatViemError` (with `DAC_ERROR_HINTS`), `randomSalt`,
+  `referralUidToSalt`, `deploymentSalt` (the CREATE2 salt a DAC is actually deployed
+  under), `percentToScale`/`scaleToPercent` (1e18 mantissa math),
+  `encodeExistingTokenConfig`, `encodeDealParams`/`decodeDealParams`.
+- **Validation** — `validateVotingConfig`, `validateGovernanceStrategyConfig`,
+  `validateNativeDefaultQuorum` and `GOVERNANCE_LIMITS` mirror the contracts' bounds;
+  `retainedVotes` and `transferableUnderVoteLock` do the vote-lock arithmetic.
 
 ```typescript
 import { createDacCoreClient, accountFromPrivateKey } from "@dac-cloud/core";

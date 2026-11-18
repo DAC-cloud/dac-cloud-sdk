@@ -178,6 +178,14 @@ After milestone deadlines pass (or progress >= 100%), trigger evaluation:
 dac deal evaluate --deal 0x<deal> --config ./config.env
 ```
 
+**Who may evaluate.** Until the deal's `evaluationDeadline`, only an agent with stake in
+this deal (`NotAllowed` for anyone else — holding idle agent tokens of the DAC is no
+longer enough, and an agent that staked its whole balance can now evaluate its own
+deal). After `evaluationDeadline`, holders of the DAC's main token or idle agent token
+may step in as well (`NotAuthorized` otherwise). Once a deal is past its evaluation
+deadline, evaluate and return capital together: spend permissions the deal granted
+outlive its stake until the capital is returned.
+
 | Progress | Deadline | Result |
 |----------|----------|--------|
 | >= 100% | (any) | Reward unlocked **immediately** regardless of deadline |
@@ -250,6 +258,9 @@ To pull remaining funding-token capital from the deal back into the DAC treasury
 ```bash
 dac deal withdraw <dealNumericId> --dac 0x<dac>
 ```
+
+Funding tokens return one by one, each in an isolated step: the output's `failedTokens`
+lists any that could not move this time, and the command can be repeated for them.
 
 Preconditions (one of):
 - Deal deadline has passed, **OR**

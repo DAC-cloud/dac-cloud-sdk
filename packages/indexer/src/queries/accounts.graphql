@@ -62,8 +62,46 @@ fragment DacGovernanceAccountViewFields on DacGovernanceAccount {
   delegateAddress
   currentVotingPower
   hasVotingPower
+  lockedVotesAmount
+  lockedVotesUntil
   createdBlockNumber
   updatedBlockNumber
+}
+
+fragment VoteLockViewFields on VoteLock {
+  id
+  chainId
+  dacId
+  governanceAccountId
+  tokenAddress
+  account
+  amount
+  until
+  createdBlockNumber
+  createdBlockTimestamp
+  createdTransactionHash
+}
+
+query ListDacGovernanceAccountsByDac($dacId: String!, $limit: Int!, $offset: Int!) {
+  DacGovernanceAccount(
+    where: {dacId: {_eq: $dacId}}
+    limit: $limit
+    offset: $offset
+    order_by: [{currentVotingPower: desc}, {updatedBlockNumber: desc}]
+  ) {
+    ...DacGovernanceAccountViewFields
+  }
+}
+
+query ListVoteLocksByDac($dacId: String!, $limit: Int!, $offset: Int!) {
+  VoteLock(
+    where: {dacId: {_eq: $dacId}}
+    limit: $limit
+    offset: $offset
+    order_by: [{createdBlockNumber: desc}]
+  ) {
+    ...VoteLockViewFields
+  }
 }
 
 fragment DealGovernanceAccountViewFields on DealGovernanceAccount {

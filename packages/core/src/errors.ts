@@ -61,6 +61,7 @@ export const dacErrorSignatures = [
   "error NotResolved()",
   "error VetoNotEnabled()",
   "error VotingEnded()",
+  "error VotingNotStarted()",
   "error AlreadyVoted()",
   "error NoFunding()",
   "error ConfigMismatchParams()",
@@ -72,7 +73,31 @@ export const dacErrorSignatures = [
   "error AgentsLimitReached()",
   "error InsufficientStake()",
   "error EvaluatorNotCompatible()",
+  "error VotesLocked()",
+  "error CapitalCallExpired()",
+  "error ZeroStake()",
+  "error HoldersLimitReached()",
+  "error DividendClaimWindowClosed()",
+  "error DividendClaimWindowOpen()",
+  "error InsufficientGas()",
 ] as const;
+
+/**
+ * What to do about a revert, for errors that mean one thing wherever they are raised.
+ * Keyed by error name and appended by `formatViemError`. Errors the contracts reuse
+ * for unrelated conditions (NoVotingPower, InsufficientBalance, NotEnoughBalance) are
+ * left out: callers that know the context explain those themselves.
+ */
+export const DAC_ERROR_HINTS: Record<string, string> = {
+  VotingNotStarted: "Voting opens the second after the proposal is created. Wait for the next block and vote again.",
+  VotesLocked: "A vote lock is in the way: either this transfer, unwrap, burn or re-delegation would take an account's votes below its locked amount (its own lock, or the lock of the delegate it lends votes to), or the account no longer holds the votes a new lock requires (opening a proposal, casting a retained wrapped vote). See `dac locked-votes`.",
+  CapitalCallExpired: "The capital call's expiry has passed (or the proposed expiry is not in the future). An expired call can no longer be fulfilled; a new one needs a new proposal.",
+  ZeroStake: "A stake must be greater than zero.",
+  HoldersLimitReached: "The deal already admitted 100 distinct stakers over its lifetime; no new staker can join.",
+  DividendClaimWindowClosed: "The dividend payout can only be claimed for 365 days after it was executed.",
+  DividendClaimWindowOpen: "The payout's claim window is still open; unclaimed dividends can be swept only after it closes.",
+  InsufficientGas: "The call needs more gas headroom for an isolated kernel hook. Use eth_estimateGas, or a gas limit of at least 3,000,000 for evaluations, closes and capital returns.",
+};
 
 export const commonOZErrorSignatures = [
   "error ERC5805FutureLookup(uint256 timepoint, uint48 clock)",
@@ -91,6 +116,16 @@ for (const sig of commonErrorSignatures) {
   selectorMap.set(selector, signature);
 }
 
+function withHint(text: string, errorName: string | undefined): string {
+  const hint = errorName ? DAC_ERROR_HINTS[errorName] : undefined;
+  return hint ? `${text} — ${hint}` : text;
+}
+
+function describeSelector(selector: string): string {
+  const signature = selectorMap.get(selector) as string;
+  return withHint(`${signature} [selector ${selector}]`, signature.slice(0, signature.indexOf("(")));
+}
+
 function extractSelector(text: string): string | undefined {
   const match = text.match(/0x[0-9a-fA-F]{8}/);
   return match?.[0]?.toLowerCase();
@@ -102,18 +137,18 @@ export function formatViemError(error: unknown): string {
     if (revert instanceof ContractFunctionRevertedError) {
       if (revert.data?.errorName) {
         const args = revert.data.args?.length ? `(${revert.data.args.map((arg) => String(arg)).join(", ")})` : "()";
-        return `${revert.data.errorName}${args}`;
+        return withHint(`${revert.data.errorName}${args}`, revert.data.errorName);
       }
 
       const selector = extractSelector(revert.shortMessage ?? "") ?? extractSelector(error.shortMessage ?? "");
       if (selector && selectorMap.has(selector)) {
-        return `${selectorMap.get(selector)} [selector ${selector}]`;
+        return describeSelector(selector);
       }
     }
 
     const selector = extractSelector(error.shortMessage ?? "");
     if (selector && selectorMap.has(selector)) {
-      return `${selectorMap.get(selector)} [selector ${selector}]`;
+      return describeSelector(selector);
     }
 
     // Include details for HTTP/transport errors (e.g., backend proxy error body)
@@ -127,7 +162,7 @@ export function formatViemError(error: unknown): string {
   if (error instanceof Error) {
     const selector = extractSelector(error.message);
     if (selector && selectorMap.has(selector)) {
-      return `${selectorMap.get(selector)} [selector ${selector}]`;
+      return describeSelector(selector);
     }
     return error.message;
   }

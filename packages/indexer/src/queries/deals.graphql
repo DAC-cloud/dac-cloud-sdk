@@ -46,6 +46,9 @@ fragment DealViewFields on Deal {
   executedProposalCount
   totalAgentTokens
   stakerCount
+  holdersCount
+  approvedAt
+  closeHookFailed
   currentStakedAmount
   totalStakedAmount
   totalReleasedStakeAmount
@@ -195,7 +198,31 @@ fragment DealFundingTokenViewFields on DealFundingToken {
   investedAmount
   returnedAmount
   netInvestedAmount
+  returnFailed
   updatedBlockNumber
+}
+
+fragment DealCapitalReturnFailureViewFields on DealCapitalReturnFailure {
+  id
+  chainId
+  dealId
+  dacId
+  tokenAddress
+  emitterAddresses
+  createdBlockNumber
+  createdBlockTimestamp
+  createdTransactionHash
+}
+
+query ListDealCapitalReturnFailuresByDeal($dealId: String!, $limit: Int!, $offset: Int!) {
+  DealCapitalReturnFailure(
+    where: {dealId: {_eq: $dealId}}
+    limit: $limit
+    offset: $offset
+    order_by: [{createdBlockNumber: desc}]
+  ) {
+    ...DealCapitalReturnFailureViewFields
+  }
 }
 
 query ListDealFundingTokensByDeal($dealId: String!, $limit: Int!, $offset: Int!) {

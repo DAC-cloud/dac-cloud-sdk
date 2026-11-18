@@ -68,7 +68,14 @@ Required: `--name --description --underlying-token --treasury-seed-amount`.
 Hybrid strategy params: `--quorum-percent --blocking-percent --high-quorum-percent
 --voting-duration --qualification --execution-validity-duration --oracle-publish-deadline
 --fallback-warmup-duration --fallback-duration --blocking-on-all-proposals
---blocking-on-high-quorum --oracle-primary-enabled --governance-oracle`.
+--blocking-on-high-quorum --oracle-primary-enabled --governance-oracle
+--vote-retention-percent --vote-lock-duration`.
+
+`--vote-retention-percent` (default `0`, off) is the share of a wrapped vote's weight
+the voter must still hold when it votes; the vote then locks that share for
+`--vote-lock-duration` seconds (see [Governance → Vote locks](./governance.md#vote-locks)).
+A lock duration needs a non-zero retention. Quorum, high quorum and a non-zero blocking
+percent must be at least 0.1%, and quorum must not exceed high quorum.
 
 Every duration is in **seconds**, `--fallback-warmup-duration` included (default
 `86400`, one day). It replaces the block-denominated `--fallback-warmup-blocks` of
@@ -123,7 +130,7 @@ propose/vote/execute pattern, quorum auto-resolution, and the execution validity
 | Type | Args | Description |
 |------|------|-------------|
 | `update-voting-config` | `<quorum> <blocking> <highQuorum> <duration> <qualification> [execDuration]` | Native DAC voting parameters |
-| `update-governance-strategy` | `--input` JSON | Full hybrid strategy (existing-token) — 12 fields. `fallbackWarmupDuration` (8th positional arg) is in seconds |
+| `update-governance-strategy` | `--input` JSON | Full hybrid strategy (existing-token) — 14 fields. `fallbackWarmupDuration` (8th positional arg) is in seconds; `voteRetentionPercent` and `voteLockDuration` (13th and 14th, optional, default `0`) set vote retention |
 | `update-deal-creation-config` | `<minAgentBalance> <minInitialAgentStake>` | Deal-creation gating |
 | `update-governance-oracle` | `<oracleAddress>` | Swap governance oracle (must be a contract) |
 | `update-legal-wrapper` | `--input` JSON | Legal-wrapper contract + operating-agreement IPFS hash |
@@ -145,7 +152,7 @@ propose/vote/execute pattern, quorum auto-resolution, and the execution validity
 |------|------|-------------|
 | `toggle-dividends` | `<true\|false>` | Toggle dividend capability |
 | `dividend-payout` | `<token> <amount> <merkleRoot>` | Issue dividend Merkle tree. Root and amount must be non-zero; cumulative claims are capped at the payout (`DividendPayoutExceeded`) |
-| `capital-call` | `<recipient> <treasuryToken> <tokenAmount> <cashAmount>` | Issue capital call (nonce = proposalId) |
+| `capital-call` | `<recipient> <treasuryToken> <tokenAmount> <cashAmount> <expiry>` | Issue capital call (nonce = proposalId). **High quorum.** `<expiry>` is the last second the call can be fulfilled: a unix timestamp, or `+<seconds>` from chain time (e.g. `+2592000` for 30 days). It must be in the future (`CapitalCallExpired`); fulfilment reverts the same way after it |
 | `delegate-from-balance` | `<token> <delegatee> <amount>` | Delegate IVotes-compatible treasury holdings |
 
 #### Offchain / governance hooks
@@ -200,27 +207,39 @@ Execute a proposal that has passed quorum and is within the execution validity w
 
 For existing-token DACs with a `GovernanceOracle`:
 
+Phases follow a fixed schedule (see
+[Governance → Hybrid Governance](./governance.md#hybrid-governance-existing-token-dacs)):
+the three transition commands below are optional pokes that record a transition the
+schedule already implies. Any vote or state read applies the same transition with the
+same times.
+
 ### `proposal activate-primary <id>`
 
-After the oracle publishes a snapshot, activate the primary voting phase so unwrapped
-holders can vote via Merkle proofs.
+Records the start of primary voting once the oracle has published in time. Not needed
+for voting: a snapshot published by the (inclusive) deadline puts the proposal in
+primary voting from its publication time, for `votingDuration`.
 
 ### `proposal begin-warmup <id>`
 
-After `oraclePublishDeadline` passes without a snapshot, begin the fallback warmup.
-Triggering fallback fixes `fallbackSnapshotTime = block.timestamp + fallbackWarmupDuration`.
-DACs without an oracle (wrapped-only) skip this — their proposals start directly in
-`FallbackWarmup`.
+Records the start of fallback warmup for a proposal without a timely snapshot: after
+`oraclePublishDeadline` (warmup then starts **at the deadline**, whenever this is
+called, and `fallbackSnapshotTime = deadline + fallbackWarmupDuration`), or at once when
+the oracle is deactivated. Reverts `NotAllowed` while a timely snapshot exists, even
+after the deadline. DACs without an oracle (wrapped-only) skip this — their proposals
+start directly in `FallbackWarmup`.
 
 ### `proposal activate-fallback <id>`
 
-Once `block.timestamp > fallbackSnapshotTime` (the warmup's last second), activate the
-fallback voting phase. **Note:** the first vote performs the phase transition lazily, so
-you typically don't need to call this explicitly once the warmup has passed.
+Once `block.timestamp > fallbackSnapshotTime` (the warmup's last second), records the
+start of fallback voting. The window is `fallbackDuration` from the snapshot time
+regardless of when (or whether) this is called.
 
 ### `proposal trigger-fallback <id>`
 
-Emergency fallback when the oracle is deactivated mid-flight.
+Emergency fallback: the only way a proposal that is awaiting its oracle or in primary
+voting leaves that path after the oracle was deactivated for the DAC. Anyone may call
+it; primary votes are discarded and warmup starts at the trigger time. Deactivation by
+itself moves nothing — a snapshot published in time stays binding.
 
 ### `proposal vote-merkle <id> <support> <index> <amount> <proof>`
 
@@ -230,9 +249,16 @@ JSON file containing the proof array.
 
 ### `proposal state <id>`
 
-Read-only — returns current phase, deadlines, vote tallies, and whether executable.
+Read-only — returns phase, deadlines, vote tallies, and whether executable.
 
-`snapshotTime` is the current phase's snapshot timestamp. During `FallbackWarmup` it is
+For hybrid proposals `currentPhase` is the last phase **recorded** on-chain and can lag;
+`effectivePhase` is where the schedule puts the proposal at `chainTime`
+(`AWAITING_ORACLE_SNAPSHOT`, `PRIMARY_VOTING`, `FALLBACK_WARMUP`, `FALLBACK_VOTING`,
+`VOTING_ENDED`, `RESOLVED`), with `effectivePhaseStartTime` / `effectivePhaseEndTime`,
+`votingOpen`, and the full `schedule` (oracle deadline and publication time, primary and
+fallback windows, `fallbackScheduleProjected`, `emergencyFallback`, vote retention).
+
+`snapshotTime` is the recorded phase's snapshot timestamp. During `FallbackWarmup` it is
 the (future) fallback snapshot and `phaseEndTime` equals it: the warmup ends at its
 snapshot.
 `resolvedWithoutElectorate` is `true` when the votable supply at the snapshot was zero —
@@ -258,8 +284,9 @@ the last block whose timestamp is at or below it. `merkleRoot` is a bytes32 hex.
 
 ### `oracle deactivate`
 
-Admin/publisher action — deactivates the oracle (irreversible for that DAC). Active
-proposals fall back to emergency fallback voting.
+Admin/publisher action — deactivates the oracle (irreversible for that DAC). It does
+not move open proposals: call `proposal trigger-fallback` on each one that is awaiting
+or in primary voting (or `begin-warmup` on one without a timely snapshot).
 
 ### `oracle status`
 
@@ -315,6 +342,10 @@ dac join --dac 0x<dac> --recipient 0x... --treasury-token 0x... \
 that pulls the cash leg via `transferFrom`), not to the DACCell. The approved spender is
 echoed back as `assetController` in the output. With `--cash-amount 0` no approval is made.
 
+Auto-selection skips calls whose `expiry` has passed (fulfilment would revert
+`CapitalCallExpired`); `dac view capital-calls` shows each call's `expiry` (`0` = none,
+root calls only).
+
 ### `claim-dividend <proofFile>`
 
 Claim Merkle-tree dividends. The JSON file format:
@@ -332,6 +363,32 @@ Claim Merkle-tree dividends. The JSON file format:
 `claimDividend` is **permissionless** — anyone can submit the proof, tokens go to
 `receiver`. Useful for claiming on behalf of contracts that can't call themselves
 (e.g., a parent DAC's deal — see [DAC investment scenario](../guides/existing-token-dac.md)).
+
+A payout can be claimed for **365 days** after it was executed; later claims revert
+`DividendClaimWindowClosed`. `dac view dividend-payouts` shows each payout's
+`claimDeadline`.
+
+### `sweep-dividend <proposalId>`
+
+After a payout's claim window has closed, release whatever was not claimed back to the
+free treasury. Permissionless and one-shot; nothing leaves the treasury.
+
+```bash
+dac sweep-dividend 12 --dac 0x<dac>
+```
+
+Before the deadline the CLI refuses with `DividendClaimWindowOpen` and the deadline.
+
+### `locked-votes [account]`
+
+Read-only: an account's balance, delegate, votes, its own vote lock, the lock on its
+delegate, and the amount it can transfer right now.
+
+```bash
+dac locked-votes 0x<account> --dac 0x<dac>
+```
+
+See [Governance → Vote locks](./governance.md#vote-locks).
 
 ## Legal Wrapper
 
@@ -367,7 +424,10 @@ Read-only commands hitting the backend GraphQL proxy.
 | `proposals` | List proposals for a DAC |
 | `dac-proposals` | List `DacProposal` views for a DAC |
 | `deals` | List deals in this DAC |
-| `capital-calls` | Capital call history |
+| `capital-calls` | Capital call history, with each call's `expiry` |
+| `dividend-payouts` | Dividend payouts with `claimDeadline`, claimed amount and sweep state |
+| `governance-accounts` | Voting power, delegate and the latest vote lock (`lockedVotesAmount` / `lockedVotesUntil`) per account |
+| `vote-locks` | `VotesLocked` history of the DAC's governance token |
 | `treasury-holdings` | Per-token treasury balances |
 | `treasury-movements` | Treasury deposit/withdrawal history |
 | `treasury-delegations` | Voting power delegations from treasury holdings |

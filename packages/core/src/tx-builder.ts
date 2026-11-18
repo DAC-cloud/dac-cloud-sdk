@@ -18,6 +18,7 @@ import {
   wrappedMainTokenAbi,
 } from "./abi";
 import {encodeExistingTokenConfig} from "./encoding";
+import {validateNativeDefaultQuorum} from "./validation";
 import type {
   CapitalCall,
   DACConfig,
@@ -28,6 +29,13 @@ import type {
 } from "./types";
 
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as const;
+
+/**
+ * Gas limit suggested for calls with an on-chain gas floor. An evaluation that closes a
+ * deal and a capital return guarantee each isolated hook about 1M gas and revert
+ * `InsufficientGas` otherwise; unused gas is refunded.
+ */
+export const HOOKED_CALL_GAS_LIMIT = 3_000_000n;
 
 export interface DacTxBuilderOptions {
   chainId: number;
@@ -78,6 +86,8 @@ export interface DacTransactionBuilder {
   sendDacLegalWrapperMessage(args: {dacCell: Address; kind: Hex; message: Hex}): TransactionRequest;
   sendDealLegalWrapperMessage(args: {dealManager: Address; dealId: bigint; kind: Hex; message: Hex}): TransactionRequest;
   claimDividend(args: {dacCell: Address; proposalId: bigint; index: bigint; receiver: Address; amount: bigint; proof: Hex[]}): TransactionRequest;
+  sweepDividend(args: {dacCell: Address; proposalId: bigint}): TransactionRequest;
+  returnChildEquity(args: {dealAddress: Address}): TransactionRequest;
   fulfillCapitalCall(args: {dacCell: Address; call: CapitalCall}): TransactionRequest;
   depositTreasury(args: {dacCell: Address; token: Address; amount: bigint}): TransactionRequest;
   recoverTreasury(args: {dacCell: Address; token: Address}): TransactionRequest;
@@ -109,6 +119,7 @@ export function createDacTransactionBuilder(options: DacTxBuilderOptions): DacTr
     actor: executor.kind === "erc6551" ? executor.account : fromAddress,
     executor,
     deployDac({config, salt, referralUid, deferBirthRole}) {
+      validateNativeDefaultQuorum(config.defaultQuorum);
       const resolvedSalt = resolveSalt({salt, referralUid});
       return tx(protocol.dacFactory, dacFactoryAbi, "deployDAC", [config, resolvedSalt, deferBirthRole ?? ZERO_ADDRESS]);
     },
@@ -195,6 +206,9 @@ export function createDacTransactionBuilder(options: DacTxBuilderOptions): DacTr
     },
 
     stakeAgentToDeal({agentToken, dealCell, amount}) {
+      if (amount <= 0n) {
+        throw new Error("ZeroStake: a stake must be greater than zero.");
+      }
       return tx(agentToken, agentTokenAbi, "stakeToDeal", [dealCell, amount]);
     },
 
@@ -235,11 +249,11 @@ export function createDacTransactionBuilder(options: DacTxBuilderOptions): DacTr
     },
 
     evaluateDeal({dealManager, dealId, evaluatorId}) {
-      return tx(dealManager, dealManagerAbi, "evaluateDeal", [dealId, evaluatorId]);
+      return {...tx(dealManager, dealManagerAbi, "evaluateDeal", [dealId, evaluatorId]), gas: HOOKED_CALL_GAS_LIMIT};
     },
 
     forceReturnCapital({dealManager, dealId}) {
-      return tx(dealManager, dealManagerAbi, "forceReturnCapital", [dealId]);
+      return {...tx(dealManager, dealManagerAbi, "forceReturnCapital", [dealId]), gas: HOOKED_CALL_GAS_LIMIT};
     },
 
     sendDacLegalWrapperMessage({dacCell, kind, message}) {
@@ -252,6 +266,14 @@ export function createDacTransactionBuilder(options: DacTxBuilderOptions): DacTr
 
     claimDividend({dacCell, proposalId, index, receiver, amount, proof}) {
       return tx(dacCell, dacCellAbi, "claimDividend", [proposalId, index, receiver, amount, proof]);
+    },
+
+    sweepDividend({dacCell, proposalId}) {
+      return tx(dacCell, dacCellAbi, "sweepDividend", [proposalId]);
+    },
+
+    returnChildEquity({dealAddress}) {
+      return tx(dealAddress, dealAbi, "returnChildEquity");
     },
 
     fulfillCapitalCall({dacCell, call}) {

@@ -8,13 +8,16 @@ export const dacFactoryAbi = parseAbi([
   "function deployDAC((string symbol,string name,string description,uint256 mainTokenMaxSupply,uint256 defaultQuorum,address founder,uint256 founderAllocation,address treasuryToken,uint256 founderCommitment,bool dividendsEnabled) config, bytes32 salt, address deferBirthRole) returns (address dacAddr, address mainTokenAddr, address agentTokenAddr)",
   "function deployExistingTokenDAC(bytes encodedConfig, bytes32 salt) returns (address dacAddr, address wrappedMainTokenAddr, address agentTokenAddr)",
   "function deployGovernanceOracle(address admin, address initialPublisher) returns (address oracle)",
+  // CREATE2 salt a DAC is deployed with: keccak256(abi.encode(deployer, salt)).
+  "function deploymentSalt(address deployer, bytes32 salt) pure returns (bytes32)",
   "function startDAC(address dacCell, (string symbol,string name,string description,uint256 mainTokenMaxSupply,uint256 defaultQuorum,address founder,uint256 founderAllocation,address treasuryToken,uint256 founderCommitment,bool dividendsEnabled) config, address mainTokenAddr, address agentTokenAddr)"
 ]);
 
 export const dacCellAbi = parseAbi([
   ...commonErrorSignatures,
   "event DACProposalCreated(uint256 indexed id, address indexed prop, bytes4 indexed typ, address target, bytes32 data1, bytes data2)",
-  "event CapitalCallCreated(uint256 indexed id, address indexed recipient, bytes32 indexed callHash, address treasuryToken, uint256 tokenAmount, uint256 cashAmount, uint256 nonce)",
+  "event CapitalCallCreated(uint256 indexed id, address indexed recipient, bytes32 indexed callHash, address treasuryToken, uint256 tokenAmount, uint256 cashAmount, uint256 nonce, uint256 expiry)",
+  "event DividendSwept(uint256 indexed payoutId, address indexed token, uint256 amount)",
   "event AgentDistributorApproved(address indexed dac, address indexed distributor, uint256 allowance)",
   "event AgentDistributorRevoked(address indexed dac, address indexed distributor)",
   "function getMainToken() view returns (address)",
@@ -31,6 +34,8 @@ export const dacCellAbi = parseAbi([
   "function fulfillCapitalCall((address treasuryToken, uint256 nonce, address tokenRecipient, uint256 tokenAmount, uint256 cashAmount) call) returns (bool)",
   "function logLegalWrapperMessage(bytes4 kind, bytes message)",
   "function claimDividend(uint256 proposalId, uint256 index, address receiver, uint256 amount, bytes32[] proof)",
+  // Permissionless once the payout's claim window has closed.
+  "function sweepDividend(uint256 proposalId)",
   "function executeDACProposal(uint256 id)",
   "function getProposalVoting(uint256 proposalId) view returns (address)"
 ]);
@@ -38,7 +43,21 @@ export const dacCellAbi = parseAbi([
 export const assetControllerAbi = parseAbi([
   ...commonErrorSignatures,
   "function treasuryHolder() view returns (address)",
-  "function supportsCapability(uint8 capability) view returns (bool)"
+  "function supportsCapability(uint8 capability) view returns (bool)",
+  "function totalReleasedVotable() view returns (uint256)",
+  // Votable main-token supply at a past timestamp: the quorum base of a proposal
+  // created the second after it.
+  "function getPastVotableSupply(uint256 timepoint) view returns (uint256)",
+  "function getPastControlledBalance(uint256 timepoint) view returns (uint256)",
+  // Reverts CapitalCallExpired / AlreadyFulfilled / InvalidCapitalCall for a call that cannot be taken.
+  "function getCapitalCall(bytes32 callHash) view returns ((address treasuryToken, uint256 nonce, address tokenRecipient, uint256 tokenAmount, uint256 cashAmount))",
+  // Last second the call can be fulfilled; zero = no expiry (root calls only).
+  "function getCapitalCallExpiry(bytes32 callHash) view returns (uint256)",
+  // Last second a dividend payout can be claimed.
+  "function dividendClaimDeadline(uint256 proposalId) view returns (uint256)",
+  "function treasuryBalance(address token) view returns (uint256)",
+  "function committedBalance(address token) view returns (uint256)",
+  "function freeBalance(address token) view returns (uint256)"
 ]);
 
 export const wrappedMainTokenAbi = parseAbi([
@@ -54,9 +73,11 @@ export const governanceSchemaAbi = parseAbi([
   ...commonErrorSignatures,
   "function getVotingConfig() view returns ((uint256 quorumPercent, uint256 blockingPercent, uint256 highQuorumPercent, uint256 duration, uint256 qualification, uint256 executionValidityDuration))",
   "function getDealCreationConfig() view returns ((uint256 minAgentBalance, uint256 minInitialAgentStake))",
-  "function getStrategyConfig() view returns ((uint256 quorumPercent, uint256 highQuorumPercent, uint256 blockingPercent, uint256 duration, uint256 qualification, uint256 executionValidityDuration, uint256 oraclePublishDeadline, uint256 fallbackWarmupDuration, uint256 fallbackDuration, bool blockingOnAllProposals, bool blockingOnHighQuorum, bool oraclePrimaryEnabled))",
+  "function getStrategyConfig() view returns ((uint256 quorumPercent, uint256 highQuorumPercent, uint256 blockingPercent, uint256 duration, uint256 qualification, uint256 executionValidityDuration, uint256 oraclePublishDeadline, uint256 fallbackWarmupDuration, uint256 fallbackDuration, bool blockingOnAllProposals, bool blockingOnHighQuorum, bool oraclePrimaryEnabled, uint256 voteRetentionPercent, uint256 voteLockDuration))",
   "function getGovernanceOracle() view returns (address oracle)",
-  "function getProposal(uint256 id) view returns (address proposal)"
+  "function getProposal(uint256 id) view returns (address proposal)",
+  // HybridGovernanceSchema only: proposals allowed to relay vote locks.
+  "function isProposal(address proposal) view returns (bool)"
 ]);
 
 export const governanceOracleAbi = parseAbi([
@@ -87,6 +108,14 @@ export const dealManagerAbi = parseAbi([
 export const votingProposalAbi = parseAbi([
   ...commonErrorSignatures,
   "function vote(bool support)",
+  // Native and deal proposals: creation timestamp minus one. Voting opens at
+  // snapshotTime + 2 (the second after creation) and reverts VotingNotStarted before.
+  "function snapshotTime() view returns (uint256)",
+  "function endTime() view returns (uint256)",
+  // The deciding vote's timestamp, or endTime when the proposal resolved by time.
+  "function resolutionTime() view returns (uint256)",
+  "function totalVotingPower() view returns (uint256)",
+  "function quorum() view returns (uint256)",
   // Not `view`: these settle resolution lazily. Read them via simulateContract.
   "function isResolved() returns (bool)",
   "function outcome() returns (bool)"
@@ -112,7 +141,7 @@ export const hybridDacManagementProposalAbi = parseAbi([
   "function resolutionTime() view returns (uint256)",
   "function oracleMerkleRoot() view returns (bytes32)",
   "function totalUnderlyingVotingPower() view returns (uint256)",
-  "function getStrategy() view returns ((uint256 quorumPercent, uint256 highQuorumPercent, uint256 blockingPercent, uint256 duration, uint256 qualification, uint256 executionValidityDuration, uint256 oraclePublishDeadline, uint256 fallbackWarmupDuration, uint256 fallbackDuration, bool blockingOnAllProposals, bool blockingOnHighQuorum, bool oraclePrimaryEnabled))",
+  "function getStrategy() view returns ((uint256 quorumPercent, uint256 highQuorumPercent, uint256 blockingPercent, uint256 duration, uint256 qualification, uint256 executionValidityDuration, uint256 oraclePublishDeadline, uint256 fallbackWarmupDuration, uint256 fallbackDuration, bool blockingOnAllProposals, bool blockingOnHighQuorum, bool oraclePrimaryEnabled, uint256 voteRetentionPercent, uint256 voteLockDuration))",
   "function activatePrimaryVoting()",
   "function beginFallbackWarmup()",
   "function triggerEmergencyFallback()",
@@ -135,6 +164,11 @@ export const erc20VotesAbi = parseAbi([
   ...commonErrorSignatures,
   "function delegate(address delegatee) returns (uint256)",
   "function getVotes(address account) view returns (uint256)",
+  "function delegates(address account) view returns (address)",
+  // MainToken / WrappedMainToken vote locks: while block.timestamp <= until, nothing may
+  // take the account's getVotes below amount. Returns (0, until) once expired.
+  "function lockedVotes(address account) view returns (uint256 amount, uint256 until)",
+  "event VotesLocked(address indexed account, uint256 amount, uint256 until)",
   // ERC-6372 clock: every vote token in the protocol (MainToken, StakedAgent,
   // WrappedMainToken) runs mode=timestamp, so timepoints are timestamps.
   "function clock() view returns (uint48)",
@@ -168,6 +202,18 @@ export const dealCellAbi = parseAbi([
   "function fundingTokens() view returns (address[])",
   "function isApproved() view returns (bool)",
   "function isClosed() view returns (bool)",
+  // Approval timestamp (zero before): evaluators measure schedules and baselines from here.
+  "function approvedAt() view returns (uint256)",
+  // Distinct addresses that ever staked into the deal; the kernel caps it at 100.
+  "function holdersCount() view returns (uint256)",
+  "function approveDeadline() view returns (uint256)",
+  "function evaluationDeadline() view returns (uint256)",
+  "function dealDeadline() view returns (uint256)",
+  // The deal closed although its module's close hook failed: a warning, not a failed close.
+  "event DealCloseHookFailed(address indexed dac, uint256 indexed id, address indexed deal)",
+  // A funding token that could not be returned; the rest returned and the call can be repeated.
+  "event CapitalReturnFailed(address indexed dac, uint256 indexed id, address indexed deal, address token)",
+  "event CapitalReturned(address indexed dac, uint256 indexed id, address indexed deal, address token, uint256 amount)",
   "event AgentStruckOut(address indexed dac, uint256 indexed id, address indexed deal, address agent, uint256 amount)",
   "event DealRewardPoolAllocated(address indexed dac, uint256 indexed id, address indexed deal, uint256 amount)",
   "event DealRewardClaimed(address indexed dac, uint256 indexed id, address indexed deal, uint256 amount)"
@@ -189,7 +235,11 @@ export const dealAbi = parseAbi([
   "function setRootCapitalCallID(uint256 capitalCallId)",
   "function recoverProfits(address token) returns (uint256)",
   "function isValidSignature(bytes32 hash, bytes signature) view returns (bytes4)",
-  "function approvedVenueVersions(bytes32 venueId, string version) view returns (bool)"
+  "function approvedVenueVersions(bytes32 venueId, string version) view returns (bool)",
+  "function getCell() view returns (address)",
+  // DACDeal only: permissionless once the deal is closed. Pushes home the child equity
+  // that a vote lock in the child kept on the deal at close.
+  "function returnChildEquity()"
 ]);
 
 export const permit2TreasuryAbi = parseAbi([

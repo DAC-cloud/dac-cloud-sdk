@@ -15,6 +15,7 @@ import {
   buildUpdateDealCreationConfigProposal,
   buildUpdateGovernanceOracleProposal,
   buildUpdateGovernanceStrategyProposal,
+  formatViemError,
   normalizePercentInput,
   resolveSalt,
   type CapitalCall,
@@ -37,11 +38,13 @@ import {
   asBytes4,
   asBytes32,
   parseBoolText,
+  parseTimestampOrOffset,
 } from "./shared";
 import {addCommandHelp, applyOptions, type OptionKey} from "../cli/options";
 import type {OptionResolver} from "../runtime/config";
-import {authOptionsFromResolver, makeCoreContext, makeDryRunContext, makeIndexer, resolveApiUrl} from "../runtime/chain";
+import {authOptionsFromResolver, makeCoreContext, makeDryRunContext, makeIndexer, makeReadOnlyCoreContext, resolveApiUrl} from "../runtime/chain";
 import {printJson, readJsonFile} from "../runtime/io";
+import {deriveHybridPhase} from "@dac-cloud/indexer";
 import {discover} from "../auth/api.js";
 import {resolveAuthToken} from "../auth/flows.js";
 
@@ -201,6 +204,8 @@ async function cmdCreateExistingToken(resolver: OptionResolver): Promise<void> {
     blockingOnAllProposals: resolver.resolveBoolean("blocking-on-all-proposals", false),
     blockingOnHighQuorum: resolver.resolveBoolean("blocking-on-high-quorum", false),
     oraclePrimaryEnabled: resolver.resolveBoolean("oracle-primary-enabled", false),
+    voteRetentionPercent: resolvePercent(resolver, "vote-retention-percent", 0),
+    voteLockDuration: resolver.resolveBigInt("vote-lock-duration", 0n) ?? 0n,
   };
 
   const ZERO = "0x0000000000000000000000000000000000000000" as const;
@@ -451,6 +456,8 @@ async function cmdPropose(resolver: OptionResolver, proposalTypeRaw: string, arg
     const blockingOnAllProposals = args[9] !== undefined ? parseBoolText(args[9]) : (input?.blockingOnAllProposals !== undefined ? readBoolField(input, "blockingOnAllProposals", "--input") : false);
     const blockingOnHighQuorum = args[10] !== undefined ? parseBoolText(args[10]) : (input?.blockingOnHighQuorum !== undefined ? readBoolField(input, "blockingOnHighQuorum", "--input") : true);
     const oraclePrimaryEnabled = args[11] !== undefined ? parseBoolText(args[11]) : (input?.oraclePrimaryEnabled !== undefined ? readBoolField(input, "oraclePrimaryEnabled", "--input") : true);
+    const voteRetentionPercent = normalizePercentInput(args[12] ?? (input?.voteRetentionPercent !== undefined ? String(input.voteRetentionPercent) : "0"));
+    const voteLockDuration = args[13] !== undefined ? BigInt(args[13]) : (input?.voteLockDuration !== undefined ? readBigIntField(input, "voteLockDuration", "--input") : 0n);
     params = buildUpdateGovernanceStrategyProposal({
       quorumPercent,
       highQuorumPercent,
@@ -464,6 +471,8 @@ async function cmdPropose(resolver: OptionResolver, proposalTypeRaw: string, arg
       blockingOnAllProposals,
       blockingOnHighQuorum,
       oraclePrimaryEnabled,
+      voteRetentionPercent,
+      voteLockDuration,
     });
   } else if (proposalType === "update-deal-creation-config") {
     if (args.length !== 2 && !input) {
@@ -577,12 +586,21 @@ async function cmdPropose(resolver: OptionResolver, proposalTypeRaw: string, arg
     requireNArgs(args, 2, "dac propose delegate-from-balance requires <token> <delegatee>");
     params = buildDelegateVoteRightsProposal(asAddress(args[0], "token"), asAddress(args[1], "delegatee"));
   } else if (proposalType === "capital-call") {
-    requireNArgs(args, 4, "dac propose capital-call requires <recipient> <treasuryToken> <tokenAmount> <cashAmount>");
+    requireNArgs(
+      args, 5,
+      "dac propose capital-call requires <recipient> <treasuryToken> <tokenAmount> <cashAmount> <expiry> "
+      + "(expiry: unix timestamp of the last second the call can be fulfilled, or +<seconds> from now)",
+    );
+    // The contracts compare the expiry with chain time, so resolve and check it there.
+    const {core: readCore} = await makeReadOnlyCoreContext(resolver);
+    const chainTime = await readCore.getChainTime();
     params = buildCapitalCallProposal(
       asAddress(args[0], "recipient"),
       asAddress(args[1], "treasury token"),
       BigInt(args[2]),
       BigInt(args[3]),
+      parseTimestampOrOffset(args[4], chainTime, "capital call expiry"),
+      {now: chainTime},
     );
   } else if (proposalType === "add-module") {
     requireNArgs(args, 1, "dac propose add-module requires <moduleFactory>");
@@ -691,8 +709,13 @@ async function cmdPropose(resolver: OptionResolver, proposalTypeRaw: string, arg
     return;
   }
 
-  const {core} = await makeCoreContext(resolver);
-  const created = await core.createDacManagementProposal({dacCell: dac, params});
+  const {core, actor} = await makeCoreContext(resolver);
+  let created: Awaited<ReturnType<typeof core.createDacManagementProposal>>;
+  try {
+    created = await core.createDacManagementProposal({dacCell: dac, params});
+  } catch (error) {
+    throw await explainProposalCreationError(resolver, core, dac, actor, error);
+  }
 
   printJson({
     action: "dac.propose",
@@ -702,6 +725,38 @@ async function cmdPropose(resolver: OptionResolver, proposalTypeRaw: string, arg
     proposalId: created.proposalId,
     proposalAddress: created.proposalAddress,
   });
+}
+
+// Proposals read the creator's votes and the votable supply at the second before
+// their creation. When creation reverts on one of the two errors that rule produces,
+// say which numbers the contract saw; any other failure passes through untouched.
+async function explainProposalCreationError(
+  resolver: OptionResolver,
+  core: Awaited<ReturnType<typeof makeCoreContext>>["core"],
+  dac: Address,
+  creator: Address,
+  error: unknown,
+): Promise<unknown> {
+  const message = formatViemError(error);
+  if (!/NoVotingPower|InsufficientBalance/.test(message)) {
+    return error;
+  }
+  try {
+    const indexer = await makeIndexer(resolver);
+    const record = await indexer.dacs.getByAddress(dac);
+    if (!record?.mainTokenAddress || !record.assetControllerAddress) {
+      return error;
+    }
+    const check = await core.checkProposalQualification({
+      votesToken: asAddress(record.mainTokenAddress, "main token"),
+      assetController: asAddress(record.assetControllerAddress, "asset controller"),
+      creator,
+      qualification: BigInt(record.votingQualification ?? "0"),
+    });
+    return check.reason ? new Error(`${message} — ${check.reason}`) : error;
+  } catch {
+    return error;
+  }
 }
 
 async function cmdVoteProposal(resolver: OptionResolver, proposalIdText: string, supportText: string): Promise<void> {
@@ -722,7 +777,20 @@ async function cmdVoteProposal(resolver: OptionResolver, proposalIdText: string,
     return;
   }
 
-  const {core} = await makeCoreContext(resolver);
+  const {core, actor} = await makeCoreContext(resolver);
+
+  // Existing-token DACs can require a wrapped voter to still hold a share of its vote
+  // weight, which the vote then locks. Check before sending: the revert is VotesLocked.
+  let retention: {retained: bigint; voteLockDuration: bigint} | undefined;
+  if (proposal.proposalVariant === "DAC_HYBRID" && BigInt(proposal.voteRetentionPercent ?? "0") > 0n) {
+    const check = await core.checkWrappedVoteRetention({proposalAddress, voter: actor});
+    if (!check.ok) {
+      throw new Error(check.reason);
+    }
+    if (check.determined && check.retained > 0n) {
+      retention = {retained: check.retained, voteLockDuration: check.voteLockDuration};
+    }
+  }
 
   const txHash = await core.voteProposal({proposalAddress, support});
 
@@ -733,6 +801,9 @@ async function cmdVoteProposal(resolver: OptionResolver, proposalIdText: string,
     proposalAddress,
     support,
     txHash,
+    // Votes this wrapped vote locked on the voter, and for how long from the vote.
+    lockedVotes: retention?.retained,
+    voteLockDuration: retention?.voteLockDuration,
   });
 }
 
@@ -881,6 +952,16 @@ async function cmdProposalState(resolver: OptionResolver, proposalIdText: string
   const proposalId = BigInt(proposalIdText);
   const proposal = await resolveDacProposalByNumericIdOrThrow(resolver, proposalIdText);
 
+  // Hybrid phase transitions are lazy: `currentPhase` is only the last phase some
+  // transaction recorded. The effective phase follows from the schedule and chain time.
+  let chainTime: bigint | undefined;
+  let effective: ReturnType<typeof deriveHybridPhase>;
+  if (proposal.proposalVariant === "DAC_HYBRID") {
+    const {core} = await makeReadOnlyCoreContext(resolver);
+    chainTime = await core.getChainTime();
+    effective = deriveHybridPhase(proposal, chainTime);
+  }
+
   printJson({
     action: "dac.proposal.state",
     dac,
@@ -888,11 +969,37 @@ async function cmdProposalState(resolver: OptionResolver, proposalIdText: string
     proposalAddress: proposal.proposalAddress,
     kind: proposal.kindName ?? proposal.kindSelector,
     proposalVariant: proposal.proposalVariant,
+    // Last phase recorded on-chain; can lag the schedule (see effectivePhase).
     currentPhase: proposal.currentPhase,
     phaseStartTime: proposal.phaseStartTime,
     // During FallbackWarmup the phase ends at its snapshot: phaseEndTime == snapshotTime.
     phaseEndTime: proposal.phaseEndTime,
     snapshotTime: proposal.currentPhaseSnapshotTime,
+    // Hybrid proposals: the phase the schedule puts the proposal in at chainTime.
+    chainTime,
+    effectivePhase: effective?.phase,
+    effectivePhaseStartTime: effective?.phaseStartTime,
+    effectivePhaseEndTime: effective?.phaseEndTime,
+    votingOpen: effective?.votingOpen,
+    schedule: proposal.proposalVariant === "DAC_HYBRID"
+      ? {
+          oraclePrimaryEnabled: proposal.oraclePrimaryEnabled,
+          primarySnapshotTime: proposal.primarySnapshotTime,
+          oracleSnapshotDeadline: proposal.oracleSnapshotDeadline,
+          oracleSnapshotPublishedAt: proposal.oracleSnapshotPublishedAt,
+          primaryVotingStartTime: proposal.primaryVotingStartTime,
+          primaryVotingEndTime: proposal.primaryVotingEndTime,
+          fallbackWarmupStartTime: proposal.fallbackWarmupStartTime,
+          fallbackSnapshotTime: proposal.fallbackSnapshotTime,
+          fallbackVotingEndTime: proposal.fallbackVotingEndTime,
+          // True while the fallback times are projected from the oracle deadline (or
+          // from creation in wrapped-only mode) rather than recorded by a transition.
+          fallbackScheduleProjected: proposal.fallbackScheduleProjected,
+          emergencyFallback: proposal.emergencyFallback,
+          voteRetentionPercent: proposal.voteRetentionPercent,
+          voteLockDuration: proposal.voteLockDuration,
+        }
+      : undefined,
     totalVotingPower: proposal.totalVotingPower,
     quorum: proposal.quorum,
     blockingQuorum: proposal.blockingQuorum,
@@ -1048,8 +1155,15 @@ async function cmdJoin(resolver: OptionResolver): Promise<void> {
     const calls = await client.capitalCalls.listByDac(dacId, {limit: 200, offset: 0});
 
     const caller = actor.toLowerCase();
+    const chainTime = await core.getChainTime();
     const pending = calls.filter((entry) => {
       if (!entry.recipient || entry.recipient.toLowerCase() !== caller) {
+        return false;
+      }
+
+      // An expired call reverts CapitalCallExpired on fulfilment; 0 = no expiry (root calls).
+      const expiry = BigInt(entry.expiry ?? "0");
+      if (expiry !== 0n && expiry < chainTime) {
         return false;
       }
 
@@ -1062,7 +1176,7 @@ async function cmdJoin(resolver: OptionResolver): Promise<void> {
     });
 
     if (pending.length === 0) {
-      throw new Error("No pending capital call found for caller. Provide explicit call params if needed.");
+      throw new Error("No pending, unexpired capital call found for caller. Provide explicit call params if needed.");
     }
 
     const selected = pending.length === 1
@@ -1241,6 +1355,87 @@ async function cmdClaimDividend(resolver: OptionResolver, proofFile: string): Pr
   });
 }
 
+async function cmdSweepDividend(resolver: OptionResolver, proposalIdText: string): Promise<void> {
+  const dac = resolveDacAddressOrThrow(resolver);
+  const proposalId = BigInt(proposalIdText);
+
+  if (isDryRun(resolver)) {
+    const ctx = await makeDryRunContext(resolver);
+    const transaction = ctx.txBuilder.sweepDividend({dacCell: dac, proposalId});
+    printJson({action: "dac.sweep-dividend", dryRun: true, dac, proposalId, transaction});
+    return;
+  }
+
+  const {core, actor} = await makeCoreContext(resolver);
+
+  // Sweeping reverts DividendClaimWindowOpen until the claim window has closed.
+  const assetController = await core.getAssetController({dacCell: dac});
+  const [claimDeadline, chainTime] = await Promise.all([
+    core.getDividendClaimDeadline({assetController, proposalId}),
+    core.getChainTime(),
+  ]);
+  if (claimDeadline === 0n) {
+    throw new Error(`No dividend payout recorded for DAC proposal #${proposalId}.`);
+  }
+  if (chainTime <= claimDeadline) {
+    throw new Error(
+      `DividendClaimWindowOpen: payout #${proposalId} can be claimed until ${claimDeadline} (chain time ${chainTime}). `
+      + "Unclaimed dividends can be swept back to the free treasury only after that.",
+    );
+  }
+
+  const result = await core.sweepDividend({dacCell: dac, proposalId});
+  printJson({
+    action: "dac.sweep-dividend", caller: actor, dac, proposalId, claimDeadline,
+    token: result.token, sweptAmount: result.amount, txHash: result.txHash,
+  });
+}
+
+async function cmdLockedVotes(resolver: OptionResolver, accountText?: string): Promise<void> {
+  const dacRecord = await resolveDacRecordOrThrow(resolver);
+  if (!dacRecord.mainTokenAddress) {
+    throw new Error("DAC main token address is missing in indexer.");
+  }
+  const token = dacRecord.mainTokenAddress;
+
+  const explicit = accountText ?? resolver.resolveString(["account", "address"]);
+  const privateKey = resolver.resolveString("private-key");
+  const account = explicit
+    ? asAddress(explicit, "account")
+    : privateKey
+      ? accountFromPrivateKey(privateKey as Hex).address
+      : undefined;
+  if (!account) {
+    throw new Error("Provide an account: positional <account>, --account, or a private key to inspect the signer.");
+  }
+
+  const {core} = await makeReadOnlyCoreContext(resolver);
+  const [status, chainTime] = await Promise.all([
+    core.getVoteLockStatus({token, account}),
+    core.getChainTime(),
+  ]);
+
+  printJson({
+    action: "dac.locked-votes",
+    dac: dacRecord.address,
+    token,
+    account,
+    chainTime,
+    balance: status.balance,
+    delegate: status.delegate,
+    votes: status.votes,
+    // The account's own lock: votes it must keep until `lockedUntil`.
+    lockedVotes: status.locked.amount,
+    lockedUntil: status.locked.until,
+    // The lock on the delegate this account lends its votes to; it can hold the
+    // account's tokens back even when the account itself never opened a proposal.
+    delegateLockedVotes: status.delegateLocked.amount,
+    delegateLockedUntil: status.delegateLocked.until,
+    // min(balance, votes(delegate) - locked(delegate)); the whole balance when not delegated.
+    transferable: status.transferable,
+  });
+}
+
 async function cmdView(resolver: OptionResolver, resourceRaw?: string, id?: string): Promise<void> {
   const client = await makeIndexer(resolver);
   const page = resolvePage(resolver);
@@ -1254,6 +1449,9 @@ async function cmdView(resolver: OptionResolver, resourceRaw?: string, id?: stri
     "dac-proposals",
     "deals",
     "capital-calls",
+    "dividend-payouts",
+    "governance-accounts",
+    "vote-locks",
     "treasury-holdings",
     "treasury-movements",
     "treasury-delegations",
@@ -1353,6 +1551,24 @@ async function cmdView(resolver: OptionResolver, resourceRaw?: string, id?: stri
   if (resource === "capital-calls") {
     const capitalCalls = await client.capitalCalls.listByDac(dacId, page);
     printJson({action: "dac.view.capital-calls", dacId, count: capitalCalls.length, capitalCalls});
+    return;
+  }
+
+  if (resource === "dividend-payouts") {
+    const dividendPayouts = await client.treasury.listDividendPayoutsByDac(dacId, page);
+    printJson({action: "dac.view.dividend-payouts", dacId, count: dividendPayouts.length, dividendPayouts});
+    return;
+  }
+
+  if (resource === "governance-accounts") {
+    const governanceAccounts = await client.governance.listAccountsByDac(dacId, page);
+    printJson({action: "dac.view.governance-accounts", dacId, count: governanceAccounts.length, governanceAccounts});
+    return;
+  }
+
+  if (resource === "vote-locks") {
+    const voteLocks = await client.governance.listVoteLocksByDac(dacId, page);
+    printJson({action: "dac.view.vote-locks", dacId, count: voteLocks.length, voteLocks});
     return;
   }
 
@@ -1465,6 +1681,8 @@ export function registerDacCommands(program: Command, resolverFactory: (options:
     "blocking-on-all-proposals",
     "blocking-on-high-quorum",
     "oracle-primary-enabled",
+    "vote-retention-percent",
+    "vote-lock-duration",
     "referral-uid",
     "auto-approve",
     "auto-delegate",
@@ -1529,7 +1747,7 @@ DAC proposal types:
 Proposal args can be passed either as positional arguments or via --input <json>.
 Examples:
   dac propose mint-agent-tokens <amount> <agent>
-  dac propose capital-call <recipient> <treasuryToken> <tokenAmount> <cashAmount>
+  dac propose capital-call <recipient> <treasuryToken> <tokenAmount> <cashAmount> <expiry>
   dac propose update-voting-config --input ./vote-config.json
 
 Raw proposal (3rd party modules):
@@ -1587,7 +1805,11 @@ Raw proposal (3rd party modules):
   applyOptions(proposalBeginWarmup, [...proposalSelectorOpts]);
   addCommandHelp(proposalBeginWarmup, {
     requirements: [proposalSelectorRequirement],
-    notes: ["Required when oracle did not publish a snapshot before the deadline, or oracle is inactive."],
+    notes: [
+      "Optional after the deadline: any vote or state read applies the same transition, with the same scheduled times (warmup starts at the deadline).",
+      "Reverts NotAllowed while a snapshot published in time exists, even after the deadline: the proposal is in primary voting.",
+      "With the oracle deactivated it starts warmup at once for a proposal without a timely snapshot.",
+    ],
   });
   proposalBeginWarmup.action(async function handleBeginWarmup(proposalId: string) {
     const resolver = await resolverFactory(this.optsWithGlobals());
@@ -1601,7 +1823,8 @@ Raw proposal (3rd party modules):
     requirements: [proposalSelectorRequirement],
     notes: [
       "Use when the governance oracle has been deactivated while a proposal is in AwaitingOracleSnapshot or PrimaryVoting.",
-      "Resets vote tallies and transitions the proposal into FallbackWarmup.",
+      "Deactivation does not move proposals by itself: a snapshot published in time stays binding until this is called.",
+      "Resets vote tallies and transitions the proposal into FallbackWarmup, starting at the trigger time.",
     ],
   });
   proposalTriggerFallback.action(async function handleTriggerFallback(proposalId: string) {
@@ -1645,7 +1868,10 @@ Raw proposal (3rd party modules):
   applyOptions(proposalState, proposalSelectorOpts);
   addCommandHelp(proposalState, {
     requirements: [proposalSelectorRequirement],
-    notes: ["Reads from the indexer. Includes currentPhase, phase deadlines, vote tallies, and execution status."],
+    notes: [
+      "Reads from the indexer. Includes phase deadlines, vote tallies, and execution status.",
+      "Hybrid proposals transition lazily: currentPhase is the last phase recorded on-chain, effectivePhase is where the schedule puts the proposal at chain time.",
+    ],
   });
   proposalState.action(async function handleProposalState(proposalId: string) {
     const resolver = await resolverFactory(this.optsWithGlobals());
@@ -1860,11 +2086,48 @@ Raw proposal (3rd party modules):
     await cmdClaimDividend(resolver, proofFile);
   });
 
+  const sweepDividend = program.command("sweep-dividend <proposalId>")
+    .description("Release a dividend payout's unclaimed remainder back to the free treasury (after its claim window)");
+  applyOptions(sweepDividend, ["cell-address", "dac-address", "dac"]);
+  addCommandHelp(sweepDividend, {
+    requirements: [
+      {mode: "oneOf", options: ["cell-address", "dac-address", "dac"], label: "DAC selector"},
+    ],
+    notes: [
+      "A payout can be claimed for 365 days after it was executed (`dac view dividend-payouts` shows claimDeadline).",
+      "After that anyone may sweep it once; nothing leaves the treasury.",
+    ],
+  });
+  sweepDividend.action(async function handleSweepDividend(proposalId: string) {
+    const resolver = await resolverFactory(this.optsWithGlobals());
+    await cmdSweepDividend(resolver, proposalId);
+  });
+
+  const lockedVotes = program.command("locked-votes [account]")
+    .description("Show an account's votes, vote locks and transferable balance on the DAC governance token (read-only)");
+  applyOptions(lockedVotes, ["cell-address", "dac-address", "dac", "account", "address"]);
+  addCommandHelp(lockedVotes, {
+    requirements: [
+      {mode: "oneOf", options: ["cell-address", "dac-address", "dac"], label: "DAC selector"},
+    ],
+    notes: [
+      "Opening a DAC proposal locks the creator's qualifying votes for the voting period (always for cast-veto-deal).",
+      "An existing-token DAC with vote retention also locks a share of every wrapped vote.",
+      "Transfers, burns, unwraps and re-delegations that would take the votes below the lock revert VotesLocked,",
+      "for the locked account and for anyone who delegated to it.",
+    ],
+    examples: ["dac locked-votes 0x<account> --dac 0x<dac>"],
+  });
+  lockedVotes.action(async function handleLockedVotes(account: string | undefined) {
+    const resolver = await resolverFactory(this.optsWithGlobals());
+    await cmdLockedVotes(resolver, account);
+  });
+
   const view = program.command("view [resource] [id]").description("View DAC/indexer state");
   applyOptions(view, ["dac-id", "id", "cell-address", "dac-address", "dac", "address", "query-limit", "query-offset", "limit", "offset"]);
   addCommandHelp(view, {
     notes: [
-      "Resources: dac, dacs, proposal, dac-proposal, proposals, dac-proposals, deals, capital-calls, treasury-holdings, treasury-movements, treasury-delegations, governance-oracles, wrapper-actions, legal-wrapper-messages, legal-wrapper-state, account.",
+      "Resources: dac, dacs, proposal, dac-proposal, proposals, dac-proposals, deals, capital-calls, dividend-payouts, governance-accounts, vote-locks, treasury-holdings, treasury-movements, treasury-delegations, governance-oracles, wrapper-actions, legal-wrapper-messages, legal-wrapper-state, account.",
       "For resource=dac, provide DAC id/address using positional [id], --dac-id, --cell-address, --dac-address, --dac, or --address.",
       "For DAC-scoped list resources, DAC id is resolved from --dac-id or DAC address options.",
       "For resource=account, [id] is treated as wallet address and can be replaced by --address.",

@@ -36,6 +36,20 @@ dac deal propose <type> [args...] --deal 0x<deal>
 A new `VotingProposal` contract is deployed and recorded in the indexer. The response
 includes `proposalId` (numeric, per-scope) and `proposalAddress`.
 
+> **Proposals read votes at the second before their creation.** The creator's votes and
+> the votable supply must both exist at `block.timestamp - 1`. Fund, delegate, wrap or
+> stake at least one block before the first proposal; otherwise creation reverts
+> `NoVotingPower` (no votable supply yet) or `InsufficientBalance` / `NotEnoughBalance`
+> (creator's past votes). Funding an account and proposing from it cannot be batched in
+> one transaction. On a failed `dac propose` the CLI reports the votes the contract saw.
+> On anvil nothing is mined between transactions, so mine a block one second later
+> (`evm_increaseTime 1` + `evm_mine`) before proposing.
+
+> **Opening a proposal can lock votes.** With `qualification > 0` the creator's
+> qualifying votes (`votableSupply × qualification`) are locked on the governance token
+> until voting can no longer be running; a `cast-veto-deal` creator is always locked
+> (0.1% floor). See [Vote locks](#vote-locks).
+
 ### Step 2 — Vote
 
 ```bash
@@ -44,12 +58,14 @@ dac deal vote proposal <proposalId> <support> --deal 0x<deal>
 ```
 
 `support` is one of `true`, `false`, `1`, `0`, `yes`, `no`. Voting power is the
-voter's balance at the proposal's snapshot. Every snapshot is a timestamp — native,
+voter's votes at the proposal's snapshot. Every snapshot is a timestamp — native,
 hybrid and deal proposals alike; nothing in governance is denominated in blocks.
 
-> **Same-second votes revert.** Native and deal proposals snapshot at the creation
-> timestamp; a vote in the same second as the proposal fails with
-> `ERC5805FutureLookup`. Relevant for batched smart-account flows.
+> **Voting opens the second after creation.** Native and deal proposals snapshot at the
+> creation timestamp **minus one**: vote weight is `getPastVotes(voter, creation - 1)`,
+> so tokens received in the creation second do not vote on that proposal. A vote in the
+> creation second reverts `VotingNotStarted`. Creating a proposal and voting on it
+> cannot be batched in one transaction.
 
 ### Step 3 — Execute
 
@@ -64,7 +80,9 @@ dac deal execute <proposalId> --deal 0x<deal>
 
 Proposals auto-resolve **the moment quorum is reached** during voting — not when the
 voting period ends. The contract emits a resolution event and sets `resolutionTime` to
-the timestamp of the deciding vote.
+the timestamp of the deciding vote. A proposal that runs out of time instead is stamped
+with `resolutionTime = endTime`, whenever and by whoever it is first touched afterwards:
+the execution window never depends on who observes the result.
 
 The execution window is:
 
@@ -93,8 +111,25 @@ executed **within the next day**, even though "voting" technically continues unt
 | `blockingPercent` | "No" votes needed to block (>= quorum threshold) | 25% |
 | `highQuorumPercent` | Elevated quorum for governance-config proposals | 50-75% |
 | `votingDuration` | Voting window (seconds). Defines the max window; quorum can end it early | 3600 (test) to 7d (prod) |
-| `qualification` | Minimum voting balance to propose | 0-5% |
+| `qualification` | Share of votable supply the creator's votes must exceed to propose | 0-5% |
 | `executionValidityDuration` | Execution window after resolution | 86400 (1 day) |
+
+**Bounds** (DAC and deal voting configs, and the voting slice of a hybrid strategy —
+outside them the contracts revert `InvalidVotingConfig`, and the SDK builders refuse to
+encode):
+
+- `quorumPercent`, `highQuorumPercent`: 0.1% to 100% (`1e15` to `1e18`), and
+  `quorumPercent <= highQuorumPercent`
+- `blockingPercent`: `0` (off), or 0.1% to 100%
+- `votingDuration`, `executionValidityDuration`: 1 second to 365 days
+- `qualification`: 0 to 50%. The check is strict (`creatorVotes > supply × qualification`),
+  so with `qualification = 0` one unit of delegated votes is still required
+- hybrid only: `voteRetentionPercent <= 100%`, `voteLockDuration <= 365 days`, and a
+  non-zero `voteLockDuration` needs a non-zero `voteRetentionPercent`
+
+Percents are scaled by `1e18` on-chain. The CLI takes human percents (`50`) and scales
+them; a raw `50` passed to the SDK as `defaultQuorum` now reverts DAC deployment — the
+floor exists to catch exactly that unit mistake.
 
 **Constraint:** if `blockingPercent = 0`, both `blockingOnAllProposals` and
 `blockingOnHighQuorum` must be `false`.
@@ -112,10 +147,11 @@ supply at a proposal's snapshot is zero, the proposal resolves as **rejected**
 - Treasury reserve: `mint-main-tokens`, `burn-main-tokens`, `toggle-dividends`
 - Dividends: `dividend-payout`
 - Modules: `add-module`, `remove-module`
+- Equity issuance: `capital-call` (high quorum and blockable in both DAC modes — it
+  issues votable tokens, or sells treasury tokens, to any recipient at any price)
 
 **Normal-quorum DAC proposals**: most token/agent/deal-interaction types
-(`mint-agent-tokens`, `capital-call`, `recover-deal`, `deal-message`, `challenge-deal`,
-etc.).
+(`mint-agent-tokens`, `recover-deal`, `deal-message`, `challenge-deal`, etc.).
 
 See [DAC Commands → propose](./dac-commands.md#propose-proposaltype-args) for the full type list.
 
@@ -175,23 +211,58 @@ Existing-token DACs use multi-phase voting because token holders may not have wr
        └─────────────────┘
 ```
 
-**Emergency fallback** (`proposal trigger-fallback`) applies if the oracle is deactivated
-while a proposal is in PrimaryVoting.
+**Phases follow a fixed schedule.** Every time below follows from the creation time,
+the strategy durations frozen on the proposal and, for the primary path, the oracle's
+publication time — never from the transaction that happens to apply a transition:
 
-**The warmup is a duration in seconds, like every other governance parameter.**
-Triggering fallback sets `fallbackSnapshotTime = block.timestamp +
-fallbackWarmupDuration`; voting opens once `block.timestamp > fallbackSnapshotTime`. The
-snapshot is fixed and public the moment fallback is triggered, so holders can wrap and
-delegate during warmup. While in `FallbackWarmup`, `dac proposal state` reports
-`phaseEndTime` equal to `snapshotTime` — the warmup ends at its snapshot. (On-chain,
-`phaseEndTime()` reads `0` during warmup; use `fallbackSnapshotTime()` there.)
+| Phase | Starts | Ends |
+|-------|--------|------|
+| `AwaitingOracleSnapshot` | creation | `oracleSnapshotDeadline = creation + oraclePublishDeadline` |
+| `PrimaryVoting` | the oracle snapshot's `publishedAt` | `publishedAt + votingDuration` |
+| `FallbackWarmup` | the oracle deadline after a miss; creation in wrapped-only mode; the trigger time for an emergency fallback or a `begin-warmup` on a deactivated oracle before its deadline | `fallbackSnapshotTime = start + fallbackWarmupDuration` |
+| `FallbackVoting` | `fallbackSnapshotTime` | `fallbackSnapshotTime + fallbackDuration` |
+| `Resolved` | — | `resolutionTime` = the deciding vote's time, or the voting phase's end when it ran out |
 
-**Transitions are lazy.** The proposal's `isResolved()`, `outcome()`,
-`isExecutableNow()`, `isExecutionExpired()` and `executionDeadline()` getters are not
-`view` — any of them (and the first vote) can move a proposal into `FallbackWarmup` /
-`FallbackVoting` or resolve it, so the explicit `begin-warmup` / `activate-fallback`
-calls are optional. `outcome()` reverts `NotResolved` before a voting phase is active;
-check `isResolved()` first (the SDK's `getProposalResolution` does both via simulation).
+What follows from it:
+
+- **Voting windows are fixed, not opened by the first vote.** Fallback voting runs for
+  `fallbackDuration` from the snapshot whether or not anyone activated it; a vote after
+  the window reverts `VotingEnded`, and the first state read then resolves the proposal
+  with `resolutionTime = phaseEndTime`. An execution attempt after `resolutionTime +
+  executionValidityDuration` reverts `ProposalNotExecutable`. Do not leave a proposal
+  sitting past its window.
+- **A timely snapshot is always honoured.** A snapshot published no later than the
+  (inclusive) deadline puts the proposal in primary voting from `publishedAt`, with no
+  activation call. `proposal activate-primary`, `begin-warmup` and `activate-fallback`
+  are optional pokes that record the scheduled transition. `begin-warmup` reverts
+  `NotAllowed` while a timely snapshot exists, even after the deadline. Publish early:
+  primary voting runs `votingDuration` from publication whatever happens later.
+- **Oracle deactivation does not move proposals by itself.** A snapshot published in
+  time stays binding. Proposals that are awaiting or in primary voting leave it only
+  through `proposal trigger-fallback` (anyone, once the oracle is inactive for the DAC):
+  primary votes are discarded and warmup starts at the trigger. A proposal without a
+  timely snapshot can be sent to warmup at once with `begin-warmup`.
+- **A failing oracle reads as no oracle**: fallback at the deadline. It cannot freeze a
+  proposal.
+
+**Transitions are still lazy, so the recorded phase can lag.** A proposal nobody touches
+emits nothing, and the proposal's `isResolved()`, `outcome()`, `isExecutableNow()`,
+`isExecutionExpired()` and `executionDeadline()` getters are not `view` — any of them
+(and any vote) applies every transition that is due. `dac proposal state` therefore
+reports two things: `currentPhase`, the last phase recorded on-chain, and
+`effectivePhase` (with `effectivePhaseStartTime` / `effectivePhaseEndTime`, `votingOpen`
+and the full `schedule`), where the schedule puts the proposal at chain time. Use the
+effective phase for UI and alerts. `outcome()` reverts `NotResolved` before a voting
+phase is active; check `isResolved()` first (the SDK's `getProposalResolution` does both
+via simulation). A vote or state read on a proposal still awaiting its oracle needs
+about 0.33M gas of headroom for the isolated oracle read (`InsufficientGas` otherwise);
+gas estimation accounts for it.
+
+**The warmup snapshot is fixed and public from the start of warmup**, so holders can
+wrap and delegate during it; wrapped votes at `fallbackSnapshotTime` are the fallback
+electorate. During `FallbackWarmup`, `dac proposal state` reports `phaseEndTime` equal to
+`snapshotTime`. (On-chain, `phaseEndTime()` reads `0` during warmup; use
+`fallbackSnapshotTime()` there.)
 
 **Important:** during PrimaryVoting, the same wallet can cast **both** a wrapped vote
 (`vote proposal`) and a Merkle vote (`vote-merkle`) — they tally separately because
@@ -244,6 +315,9 @@ The "lapsed challenge" outcome means a DAC that fails to enact its veto within
 becomes executable again.
 
 ### Revert distinction (debugging)
+
+Deal-level reverts first; governance-wide ones are listed under
+[Errors added by the hardening round](#errors-added-by-the-hardening-round).
 
 When `dac deal execute <id>` reverts, the cause depends on which check failed:
 
@@ -303,3 +377,53 @@ that bypass `submitWrite` (rare), re-read state via `dac view ...` to confirm.
 - [Native DAC Guide](../guides/native-dac.md)
 - [Existing-Token DAC Guide](../guides/existing-token-dac.md)
 - [Deal Lifecycle Guide](../guides/deal-lifecycle.md)
+
+## Vote locks
+
+`MainToken` and `WrappedMainToken` can pin voting power. A lock is `(amount, until)` on
+an account: while `block.timestamp <= until`, any operation that would take the
+account's votes below `amount` reverts `VotesLocked` — a transfer, burn, unwrap or
+re-delegation, by the account **or by anyone who delegated to it** (a delegator's tokens
+can be stuck behind its delegate's lock). Votes above the locked amount move freely.
+Locks merge to the larger amount and the later expiry, and expire on their own.
+
+| Situation | Amount | Until |
+|-----------|--------|-------|
+| Creating a DAC proposal with `qualification > 0` | `votableSupply(creation − 1) × qualification` | native: `creation + votingDuration`; existing-token, wrapped-only: `creation + fallbackWarmupDuration + fallbackDuration`; existing-token, oracle-primary: `creation + oraclePublishDeadline + max(votingDuration, fallbackWarmupDuration + fallbackDuration)` |
+| Creating `cast-veto-deal` / `challenge-deal` | `votableSupply × max(qualification, 0.1%)` | same |
+| Casting a wrapped vote in an existing-token DAC with `voteRetentionPercent > 0` | `ceil(voteWeight × voteRetentionPercent)` | `voteTime + voteLockDuration` |
+
+A lock stays for its whole period even if the proposal resolves early. Deal proposals
+(on `StakedAgent`) set no locks; Merkle votes are not affected by retention.
+
+**Wrapped votes under retention.** `dac vote proposal` on a hybrid proposal reverts
+`VotesLocked` when the voter's current votes are below `ceil(weight × voteRetention)`,
+where `weight` is its votes at the phase snapshot. The retention settings are the ones
+frozen on the proposal at creation. The CLI checks this before sending and reports the
+`lockedVotes` and `voteLockDuration` the vote set.
+
+```bash
+# Votes, own lock, the delegate's lock and what can move right now
+dac locked-votes 0x<account> --dac 0x<dac>
+
+# Lock history and per-account lock state from the indexer
+dac view vote-locks --dac 0x<dac>
+dac view governance-accounts --dac 0x<dac>
+```
+
+`transferable = min(balance, votes(delegate) − lockedVotes(delegate))`; an account that
+has not delegated is not affected. Before delegating to an account that opens
+proposals, expect your tokens to share its locks.
+
+## Errors added by the hardening round
+
+| Error | Meaning |
+|-------|---------|
+| `VotingNotStarted()` | Vote in the proposal's creation second; vote from the next block |
+| `VotesLocked()` | A move would take votes below a lock, or the account no longer holds the votes a new lock needs |
+| `CapitalCallExpired()` | Capital call past its expiry, or proposed with an expiry that is not in the future |
+| `ZeroStake()` | Stake of zero |
+| `HoldersLimitReached()` | The deal already admitted 100 distinct stakers over its lifetime |
+| `DividendClaimWindowClosed()` | Dividend claim more than 365 days after the payout was executed |
+| `DividendClaimWindowOpen()` | `sweep-dividend` before the claim window closed |
+| `InsufficientGas()` | Not enough gas headroom for an isolated kernel hook: estimate, or use at least 3,000,000 for evaluations, closes and capital returns |

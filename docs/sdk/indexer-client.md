@@ -71,6 +71,7 @@ type ListQueryArgs = { limit?: number; offset?: number };
 | `listGovernanceAccounts(dealId, args?)` | `DealGovernanceAccount[]` |
 | `listAgentPositions(dealId, args?)` | `DealAgentPosition[]` |
 | `listFundingTokens(dealId, args?)` | `DealFundingToken[]` — settlement-populated: empty until the deal's first tranche settles |
+| `listCapitalReturnFailures(dealId, args?)` | `DealCapitalReturnFailure[]` — funding tokens a capital return could not move, one row per (deal, token, transaction) |
 
 ### `client.agentDeals`
 
@@ -103,10 +104,18 @@ For `core:agent-deal` deals (the home DAC acting as an agent inside a host DAC).
 |--------|---------|
 | `getByAddress(address)` | `Account` with nested `mainTokenHoldings`, `dacGovernanceAccounts`, `dacAgents`, `dealAgentPositions`, `dealGovernanceAccounts` |
 
+### `client.governance`
+
+| Method | Returns |
+|--------|---------|
+| `listAccountsByDac(dacId, args?)` | `DacGovernanceAccount[]` — voting power, delegate and the latest vote-lock state |
+| `listVoteLocksByDac(dacId, args?)` | `VoteLock[]` — `VotesLocked` history of the DAC's governance token |
+
 ### `client.treasury`
 
 | Method | Returns |
 |--------|---------|
+| `listDividendPayoutsByDac(dacId, args?)` | `DividendPayout[]` — with `claimDeadline` and sweep state |
 | `listCapitalCallsByDac(dacId, args?)` | `CapitalCall[]` |
 | `listHoldingsByDac(dacId, args?)` | `TreasuryHolding[]` |
 | `listMovementsByDac(dacId, args?)` | `TreasuryMovement[]` |
@@ -171,7 +180,8 @@ Governance params: `votingQuorumPercent`, `votingBlockingPercent`,
 `votingHighQuorumPercent`, `votingDuration`, `votingQualification`,
 `executionValidityDuration`, `oraclePublishDeadline`, `fallbackWarmupDuration`,
 `fallbackDuration` (all durations in seconds),
-`blockingOnAllProposals`, `blockingOnHighQuorum`, `oraclePrimaryEnabled`.
+`blockingOnAllProposals`, `blockingOnHighQuorum`, `oraclePrimaryEnabled`,
+`voteRetentionPercent`, `voteLockDuration` (vote retention for wrapped votes; zero = off).
 
 Capabilities: `supportsMint`, `supportsBurn`, `supportsCapitalCall`, `supportsWrap`,
 `supportsUnwrap`, `supportsReserveBackedClaims`, `dividendsEnabled`, `started`.
@@ -200,7 +210,10 @@ Host DAC (for `core:agent-deal`): `hostDacAddress`, `hostDacId`, `hostAgentToken
 `hostMainTokenAddress`.
 
 Lifecycle: `active`, `closed`, `recovered`, `approveDeadline`, `evaluationDeadline`,
-`dealDeadline`.
+`dealDeadline`, `approvedAt` (approval timestamp; evaluators measure from it),
+`holdersCount` (distinct stakers over the deal's lifetime, capped at 100 on-chain),
+`closeHookFailed` (the deal closed although its module's close hook failed — a warning,
+not a failed close).
 
 ### `DealAgentPosition`
 
@@ -225,10 +238,35 @@ voting power, quorum, snapshot info, lifecycle flags (`resolved`, `passed`, `exe
 
 Snapshots are timestamps for every proposal kind: `snapshotReference` / `snapshotTime`
 (`snapshotReferenceKind` is always `TIMESTAMP`) and, for hybrid proposals,
-`currentPhaseSnapshotTime`. Phase timing: `phaseStartTime`, `phaseEndTime`. During a
-hybrid proposal's `FallbackWarmup`, `phaseEndTime` equals `currentPhaseSnapshotTime` —
-the warmup ends at the (future) fallback snapshot. `resolvedWithoutElectorate` is `true`
-when the votable supply at the snapshot was zero (the proposal resolves as rejected).
+`currentPhaseSnapshotTime`. For native and deal proposals the snapshot is the creation
+timestamp **minus one**. `resolutionTime` is the deciding vote's time, or the end of
+voting when the proposal resolved by time (however late that was first observed), and
+`executionDeadline = resolutionTime + executionValidityDuration`.
+`resolvedWithoutElectorate` is `true` when the votable supply at the snapshot was zero
+(the proposal resolves as rejected).
+
+**Hybrid schedule.** On-chain phase transitions are lazy, so `currentPhase`,
+`phaseStartTime` and `phaseEndTime` are only the last **recorded** phase (during a
+recorded `FallbackWarmup`, `phaseEndTime` equals `currentPhaseSnapshotTime`). The
+effective phase follows from the schedule fields and the current time:
+`oraclePrimaryEnabled`, `primarySnapshotTime`, `oracleSnapshotDeadline`,
+`oracleSnapshotPublishedAt`, `primaryVotingStartTime`, `primaryVotingEndTime`,
+`fallbackWarmupStartTime`, `fallbackSnapshotTime`, `fallbackVotingEndTime`,
+`fallbackScheduleProjected` (the fallback times are projected from the oracle deadline,
+or from creation in wrapped-only mode, rather than recorded by a transition),
+`emergencyFallback`. The strategy frozen on the proposal is there too: `votingDuration`,
+`fallbackWarmupDuration`, `fallbackDuration`, `voteRetentionPercent`, `voteLockDuration`.
+
+```typescript
+import { deriveHybridPhase } from "@dac-cloud/indexer";
+
+const schedule = deriveHybridPhase(proposal, chainTime);   // undefined for non-hybrid
+// { phase: "FALLBACK_VOTING", phaseStartTime, phaseEndTime, votingOpen: true }
+```
+
+`phase` is one of `AWAITING_ORACLE_SNAPSHOT`, `PRIMARY_VOTING`, `FALLBACK_WARMUP`,
+`FALLBACK_VOTING`, `VOTING_ENDED` (the window passed; the next transaction touching the
+proposal resolves it) or `RESOLVED`. Pass chain time, not wall-clock time.
 
 ### `DacProposal` / `DealProposal`
 
@@ -243,7 +281,22 @@ Wrapper entities adding scope-specific fields:
 ### `DealFundingToken`
 
 `tokenAddress`, `isFundingToken`, `investedAmount`, `returnedAmount`,
-`netInvestedAmount`. Rows appear only for tokens the DAC actually settled.
+`netInvestedAmount`, `returnFailed` (set by a failed capital return until a later return
+of that token succeeds). Rows appear only for tokens the DAC actually settled.
+
+### `DealCapitalReturnFailure`
+
+`tokenAddress`, `emitterAddresses`, block metadata. One row per (deal, token,
+transaction): a treasury deal can report the same token from the deal contract and from
+the deal cell in one transaction.
+
+### `DacGovernanceAccount` / `VoteLock`
+
+`DacGovernanceAccount`: `accountId`, `delegateAddress`, `currentVotingPower`,
+`hasVotingPower`, `lockedVotesAmount`, `lockedVotesUntil` — the latest merged
+`VotesLocked` state. Expiry is time-based and emits nothing: the lock is live only while
+`lockedVotesUntil >= now`. `VoteLock` keeps the history (`account`, `tokenAddress`,
+`amount`, `until`).
 
 ### Agent-Deal Entities
 
@@ -267,8 +320,12 @@ Wrapper entities adding scope-specific fields:
 - **`DacTreasuryDelegation`** — `delegatedTokenAddress`, `delegateeAddress`, `active`.
 - **`TreasuryAction`** (deal-side) — `actionType`, `agent`, `sourceAddress`,
   `destinationAddress`, `amount`, `dealSize`.
+- **`DividendPayout`** — `payoutNumericId`, `tokenAddress`, `totalPayout`,
+  `claimedAmount`, `claimCount`, `merkleRoot`, `claimDeadline` (last second a claim
+  succeeds), `swept`, `sweptAmount`.
 - **`CapitalCall`** — `callHash`, `recipient`, `treasuryTokenAddress`, `tokenAmount`,
-  `cashAmount`, fulfillment totals. **`callHash`** and the `proposalNumericId` of the
+  `cashAmount`, `expiry` (`0` = no expiry, root calls only; fulfilment reverts after it —
+  hide expired calls), fulfillment totals. **`callHash`** and the `proposalNumericId` of the
   creating proposal are typically equal (the contract reuses the proposal ID as nonce).
 
 ### `GovernanceOracle`
@@ -291,12 +348,12 @@ Queries live in `packages/indexer/src/queries/*.graphql`:
 | File | Operations |
 |------|------------|
 | `dacs.graphql` | `GetDacById`, `GetDacByAddress`, `ListDacs` |
-| `deals.graphql` | Deals + related contracts + governance accounts + agent positions + funding tokens |
+| `deals.graphql` | Deals + related contracts + governance accounts + agent positions + funding tokens + capital-return failures |
 | `agent-deal.graphql` | `GetAgentDealByDeal`, host positions, host-side actions |
 | `governance.graphql` | All proposal queries (DAC/deal/composite views) |
-| `treasury.graphql` | Capital calls, holdings, movements, delegations, deal actions |
+| `treasury.graphql` | Capital calls, dividend payouts, holdings, movements, delegations, deal actions |
 | `oracle.graphql` | Governance oracles + wrapper actions |
-| `accounts.graphql` | `GetAccountByAddress` with nested fragments |
+| `accounts.graphql` | `GetAccountByAddress` with nested fragments, DAC governance accounts, vote locks |
 | `legal.graphql` | Legal-wrapper messages + states |
 | `deal-vote-sign.graphql` | Snapshot.org venue versions + external votes (not wired to client; use `rawQuery`) |
 

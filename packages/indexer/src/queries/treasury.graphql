@@ -10,6 +10,7 @@ fragment CapitalCallViewFields on CapitalCall {
   tokenAmount
   cashAmount
   nonce
+  expiry
   fulfillmentCount
   totalFulfilledTokenAmount
   totalFulfilledCashAmount
@@ -86,6 +87,38 @@ fragment TreasuryActionViewFields on TreasuryAction {
   createdBlockNumber
   createdBlockTimestamp
   createdTransactionHash
+}
+
+fragment DividendPayoutViewFields on DividendPayout {
+  id
+  chainId
+  dacId
+  payoutNumericId
+  tokenAddress
+  totalPayout
+  claimedAmount
+  claimCount
+  merkleRoot
+  claimDeadline
+  swept
+  sweptAmount
+  sweptBlockNumber
+  sweptBlockTimestamp
+  sweptTransactionHash
+  createdBlockNumber
+  createdBlockTimestamp
+  createdTransactionHash
+}
+
+query ListDividendPayoutsByDac($dacId: String!, $limit: Int!, $offset: Int!) {
+  DividendPayout(
+    where: {dacId: {_eq: $dacId}}
+    limit: $limit
+    offset: $offset
+    order_by: [{payoutNumericId: desc}]
+  ) {
+    ...DividendPayoutViewFields
+  }
 }
 
 query ListCapitalCallsByDac($dacId: String!, $limit: Int!, $offset: Int!) {

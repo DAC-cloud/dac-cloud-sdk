@@ -34,6 +34,10 @@ import {
   ListWrapperActionsByDacDocument,
   ListLegalWrapperMessagesByDacDocument,
   ListLegalWrapperStatesByDacDocument,
+  ListDacGovernanceAccountsByDacDocument,
+  ListDealCapitalReturnFailuresByDealDocument,
+  ListDividendPayoutsByDacDocument,
+  ListVoteLocksByDacDocument,
   type GetAccountByAddressQuery,
   type GetAccountByAddressQueryVariables,
   type GetAgentDealByDealQuery,
@@ -100,6 +104,14 @@ import {
   type ListLegalWrapperMessagesByDacQueryVariables,
   type ListLegalWrapperStatesByDacQuery,
   type ListLegalWrapperStatesByDacQueryVariables,
+  type ListDacGovernanceAccountsByDacQuery,
+  type ListDacGovernanceAccountsByDacQueryVariables,
+  type ListDealCapitalReturnFailuresByDealQuery,
+  type ListDealCapitalReturnFailuresByDealQueryVariables,
+  type ListDividendPayoutsByDacQuery,
+  type ListDividendPayoutsByDacQueryVariables,
+  type ListVoteLocksByDacQuery,
+  type ListVoteLocksByDacQueryVariables,
 } from "./generated/graphql";
 
 function normalizeListArgs(args?: ListQueryArgs): {limit: number; offset: number} {
@@ -211,6 +223,16 @@ export function createIndexerClient(config: IndexerClientConfig) {
       },
 
       // Settlement-populated: empty until the deal's first tranche settles.
+      /** Funding tokens that could not be returned in a capital return (one row per deal, token, transaction). */
+      async listCapitalReturnFailures(dealId: string, args?: ListQueryArgs) {
+        const {limit, offset} = normalizeListArgs(args);
+        const data = await gql.request<ListDealCapitalReturnFailuresByDealQuery, ListDealCapitalReturnFailuresByDealQueryVariables>(
+          ListDealCapitalReturnFailuresByDealDocument,
+          {dealId, limit, offset},
+        );
+        return data.DealCapitalReturnFailure;
+      },
+
       async listFundingTokens(dealId: string, args?: ListQueryArgs) {
         const {limit, offset} = normalizeListArgs(args);
         const data = await gql.request<ListDealFundingTokensByDealQuery, ListDealFundingTokensByDealQueryVariables>(
@@ -342,7 +364,39 @@ export function createIndexerClient(config: IndexerClientConfig) {
       },
     },
 
+    governance: {
+      /** DAC governance accounts with voting power, delegate and the latest vote-lock state. */
+      async listAccountsByDac(dacId: string, args?: ListQueryArgs) {
+        const {limit, offset} = normalizeListArgs(args);
+        const data = await gql.request<ListDacGovernanceAccountsByDacQuery, ListDacGovernanceAccountsByDacQueryVariables>(
+          ListDacGovernanceAccountsByDacDocument,
+          {dacId, limit, offset},
+        );
+        return data.DacGovernanceAccount;
+      },
+
+      /** `VotesLocked` history of a DAC's governance token. A lock is live while `until >= now`. */
+      async listVoteLocksByDac(dacId: string, args?: ListQueryArgs) {
+        const {limit, offset} = normalizeListArgs(args);
+        const data = await gql.request<ListVoteLocksByDacQuery, ListVoteLocksByDacQueryVariables>(
+          ListVoteLocksByDacDocument,
+          {dacId, limit, offset},
+        );
+        return data.VoteLock;
+      },
+    },
+
     treasury: {
+      /** Dividend payouts with their claim deadline and sweep state. */
+      async listDividendPayoutsByDac(dacId: string, args?: ListQueryArgs) {
+        const {limit, offset} = normalizeListArgs(args);
+        const data = await gql.request<ListDividendPayoutsByDacQuery, ListDividendPayoutsByDacQueryVariables>(
+          ListDividendPayoutsByDacDocument,
+          {dacId, limit, offset},
+        );
+        return data.DividendPayout;
+      },
+
       async listCapitalCallsByDac(dacId: string, args?: ListQueryArgs) {
         const {limit, offset} = normalizeListArgs(args);
         const data = await gql.request<ListCapitalCallsByDacQuery, ListCapitalCallsByDacQueryVariables>(

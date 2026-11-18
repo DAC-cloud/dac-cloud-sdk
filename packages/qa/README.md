@@ -45,7 +45,7 @@ consistency check.
 ANTHROPIC_API_KEY=sk-... node packages/qa/dist/index.js
 ```
 
-## Scenarios (34)
+## Scenarios (37)
 
 ### DAC Lifecycle
 
@@ -110,6 +110,8 @@ ANTHROPIC_API_KEY=sk-... node packages/qa/dist/index.js
 |----------|------|-------------|
 | `hybrid-fallback-paths` | dac, existing-token, hybrid, oracle, fallback | Oracle outage handling: `begin-warmup`, `activate-fallback`, `oracle set-publisher` / `deactivate`, `trigger-fallback`, phase state fields |
 | `deal-governance-toggles` | deal, dac, governance, whitelist, veto, revoke, recovery | `toggle-whitelist`, `enable-veto-right`, `revoke-agent-tokens` (+ controlled-address refusal), `recover-treasury`, `recover-profits` |
+| `governance-hardening` | dac, deal, governance, hardening, vote-lock, capital-call, evaluation | Nov 2026 hardening rules: `VotingNotStarted` in the creation second, creator vote lock (`locked-votes`, blocked re-delegation, indexed lock, expiry), capital-call expiry + high quorum (`join` hides and reverts an expired call), evaluation gating (`NotAllowed` / `NotAuthorized`), voting-config bounds, `ZeroStake` |
+| `hybrid-vote-retention` | dac, existing-token, hybrid, hardening, vote-lock, retention | Vote retention on an existing-token DAC: a holder below its retained share cannot vote (`VotesLocked`), a wrapped vote locks the share (`locked-votes`, indexer), unwrap blocked below the lock and free after expiry; recorded phase vs `effectivePhase` |
 
 ### NFT Agents
 
@@ -160,6 +162,15 @@ Invariants verified:
 The harness encodes many lifecycle gotchas as patterns rather than documentation —
 the most important live in `src/scenarios/fixtures/common.ts`:
 
+- **The harness ticks after every write.** On the local chain `h.cli` / `h.cliAs` /
+  `h.submitDryRun` let one second and one block pass after any command that sent a
+  transaction (`h.tick()`; opt out per call with `{noTick: true}`). Proposals read the
+  creator's votes and the votable supply at the second before their creation, and gas
+  estimation simulates against the latest block, while anvil mines only when a
+  transaction arrives: without the tick, a delegate / wrap / stake followed by a proposal
+  reverts `NoVotingPower` or `InsufficientBalance`. Raw-RPC write helpers
+  (`mintMockToken`, `transferErc20`, `inviteAgentToDeal`) tick too; call `h.tick()`
+  yourself after any other direct write
 - `proposeVoteExecute` — canonical DAC flow with `syncIndexer()` between propose and vote
 - `dealProposeVoteExecuteQuorum` — multi-voter deal flow, vote ascending by power,
   execute within ~100s of quorum (not `votingDuration`)
@@ -169,6 +180,15 @@ the most important live in `src/scenarios/fixtures/common.ts`:
   duration in seconds (like every governance parameter), so existing-token flows
   **advance time** past it once the warmup has started. The next vote performs the lazy
   transition to FallbackVoting
+- `CAPITAL_CALL_EXPIRY` — the fifth `propose capital-call` argument (`+2592000`, thirty
+  days from chain time). Capital calls need the high quorum and revert
+  `CapitalCallExpired` once past their expiry
+- **Evaluate from a staker.** Until a deal's `evaluationDeadline` only an agent with
+  stake in that deal may evaluate it; the fixtures' default wallet (founder) stakes into
+  the deals it evaluates. To evaluate as anyone else, advance past `evaluationDeadline`
+- **Hybrid voting windows are fixed.** Fallback voting runs `fallbackDuration` from the
+  fallback snapshot whether or not anyone voted yet, so advance past the warmup (not past
+  the window) and vote; a proposal left sitting resolves with `VotingEnded`
 - `returnCapitalViaDeal` — evaluators count only kernel-recorded returned capital, so
   returns are simulated by minting into the deal's managed treasury and passing
   `toggle-early-returns` + `return-capital` proposals, never by transferring tokens to
@@ -195,7 +215,7 @@ packages/qa/src/
   config.ts            Config parsing from env/flags
   runner.ts            Scenario executor (sequential, no chain reset between runs)
   harness/
-    harness.ts         Test harness (cli, view, advanceTime, mineBlock, syncIndexer, assert)
+    harness.ts         Test harness (cli, view, advanceTime, tick, mineBlock, syncIndexer, assert)
     chain.ts           EVM RPC helpers (advanceTime, mineBlock, snapshot)
     cli-exec.ts        CLI process spawning
     indexer-sync.ts    Indexer polling
@@ -212,7 +232,7 @@ packages/qa/src/
       agent-deal.ts    Agent-deal helpers (createNativeDacAs, createApprovedAgentDeal, ...)
       merkle.ts        Merkle tree builders (dividend + voting power)
       permit2.ts       Permit2 helpers
-    *.ts               Individual scenario files (34 total)
+    *.ts               Individual scenario files (37 total)
   review/
     reviewer.ts        Claude API integration for agent review
 ```

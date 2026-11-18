@@ -49,6 +49,14 @@ export async function passFallbackWarmup(h: Harness): Promise<void> {
 }
 
 /**
+ * Expiry passed to `propose capital-call`: thirty days from chain time, like the
+ * contracts' seed scripts. Every governance capital call states the last second it can
+ * be fulfilled; `+<seconds>` is resolved by the CLI against chain time.
+ */
+export const CAPITAL_CALL_VALIDITY_SECONDS = 30 * 24 * 60 * 60;
+export const CAPITAL_CALL_EXPIRY = `+${CAPITAL_CALL_VALIDITY_SECONDS}`;
+
+/**
  * Resolve the primary treasury/underlying token address from config.
  * Reads from DAC_TREASURY_TOKEN env var (configured in config.env).
  */
@@ -108,6 +116,7 @@ export async function inviteAgentToDeal(
   if (receipt.status !== "0x1") {
     throw new Error(`invite tx reverted (tx: ${txHash}, status: ${receipt.status})`);
   }
+  await h.tick();
 }
 
 /**
@@ -160,6 +169,7 @@ export async function transferErc20(
   if (receipt.status !== "0x1") {
     throw new Error(`ERC20 transfer reverted on-chain (tx: ${txHash}, status: ${receipt.status})`);
   }
+  await h.tick();
 
   return txHash;
 }
@@ -383,6 +393,7 @@ export async function mintMockToken(
   }
   if (!receipt) throw new Error(`mint receipt not available (tx: ${txHash})`);
   if (receipt.status !== "0x1") throw new Error(`mint reverted (tx: ${txHash})`);
+  await h.tick();
 
   return txHash;
 }

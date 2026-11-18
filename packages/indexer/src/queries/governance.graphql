@@ -36,6 +36,22 @@ fragment ProposalBaseFields on Proposal {
   phaseStartTime
   phaseEndTime
   currentPhaseSnapshotTime
+  oraclePrimaryEnabled
+  oracleSnapshotDeadline
+  oracleSnapshotPublishedAt
+  primarySnapshotTime
+  primaryVotingStartTime
+  primaryVotingEndTime
+  fallbackWarmupStartTime
+  fallbackSnapshotTime
+  fallbackVotingEndTime
+  fallbackScheduleProjected
+  emergencyFallback
+  votingDuration
+  fallbackWarmupDuration
+  fallbackDuration
+  voteRetentionPercent
+  voteLockDuration
   resolvedWithoutElectorate
   createdBlockNumber
   createdBlockTimestamp
