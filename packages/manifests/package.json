@@ -1,6 +1,6 @@
 {
   "name": "@dac-cloud/manifests",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Per-chain protocol manifest types and HTTP loader for the DAC Cloud SDK.",
   "keywords": [
     "dac-cloud",
