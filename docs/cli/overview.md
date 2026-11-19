@@ -239,6 +239,15 @@ dac create ... --dry-run --from 0x<sender>
 Emits unsigned `TransactionRequest` objects (no broadcast). See
 [Auth & Backend → Dry-Run](./auth-and-backend.md#dry-run-and-auth).
 
+### Transaction attribution
+
+Every transaction the CLI sends, and every unsigned transaction `--dry-run` emits, ends
+in DAC Cloud's [Base Builder Code](https://docs.base.org/specifications/builder-codes/overview)
+(`bc_5gl5e8w2`) as a 29-byte ERC-8021 suffix on its calldata. It attributes the activity
+to DAC Cloud on Base and changes nothing about what the call does: contracts ignore the
+trailing bytes. Sign and send dry-run `data` unmodified to keep it. Details and the SDK
+opt-out: [Core Client → Transaction Attribution](../sdk/core-client.md#transaction-attribution-base-builder-code).
+
 ## Related
 
 - [DAC Commands](./dac-commands.md)

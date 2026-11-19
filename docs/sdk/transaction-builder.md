@@ -30,8 +30,20 @@ interface DacTxBuilderOptions {
   chainId: number;
   fromAddress: `0x${string}`;
   protocol: ProtocolManifest;
+  executor?: TxExecutor;                    // ERC-6551: wrap every request in account.execute(...)
+  builderCodes?: readonly string[] | false; // Base Builder Codes; default: DAC Cloud's own
 }
 ```
+
+Every request's `data` ends in DAC Cloud's Base Builder Code (`bc_5gl5e8w2`) as an
+ERC-8021 suffix, the same way the client sends it — see
+[Core Client → Transaction Attribution](./core-client.md#transaction-attribution-base-builder-code).
+Pass `builderCodes: ["bc_yourcode", DAC_CLOUD_BUILDER_CODE]` to attribute your app as
+well, or `false` for none. Attribution reads the end of the **transaction's** calldata:
+it counts when the signer sends `data` as it is (an EOA, a hardware wallet). A wallet
+that wraps the request in a call of its own — a Safe's `execTransaction`, an ERC-4337
+user operation — has to append the suffix to what it sends; the copy inside the wrapped
+call is harmless but is not read.
 
 Unlike `createDacCoreClient`, the builder needs **no RPC URL, no account, and no auth**
 — it never talks to the network. Everything happens in memory.
@@ -55,8 +67,9 @@ interface TransactionRequest {
 }
 ```
 
-The builder also has `sweepDividend({dacCell, proposalId})` and
-`returnChildEquity({dealAddress})`, mirroring the client. `deployDac`,
+The builder also has `sweepDividend({dacCell, proposalId})`,
+`returnChildEquity({dealAddress})` and `createErc6551Account({...})` (always a direct
+call from the signer, never wrapped in an executor), mirroring the client. `deployDac`,
 `deployExistingTokenDac` and `stakeAgentToDeal` validate their input the same way the
 client does (`InvalidVotingConfig`, `ZeroStake`) before encoding.
 

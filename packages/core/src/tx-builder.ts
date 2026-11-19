@@ -1,6 +1,6 @@
 import {encodeFunctionData, type Address, type Hex} from "viem";
 import type {ProtocolManifest} from "@dac-cloud/manifests";
-import {wrapCallForExecutor, type TxExecutor} from "./erc6551";
+import {ERC6551_REGISTRY_ADDRESS, ERC6551_ZERO_SALT, wrapCallForExecutor, type Erc6551Call, type TxExecutor} from "./erc6551";
 import {resolveSalt} from "./salt";
 import {
   agentTokenAbi,
@@ -11,12 +11,14 @@ import {
   dealManagerAbi,
   erc20Abi,
   erc20VotesAbi,
+  erc6551RegistryAbi,
   governanceOracleAbi,
   hybridDacManagementProposalAbi,
   permit2TreasuryAbi,
   votingProposalAbi,
   wrappedMainTokenAbi,
 } from "./abi";
+import {appendDataSuffix, builderCodeDataSuffix, type BuilderCodesOption} from "./attribution";
 import {encodeExistingTokenConfig} from "./encoding";
 import {validateNativeDefaultQuorum} from "./validation";
 import type {
@@ -44,6 +46,14 @@ export interface DacTxBuilderOptions {
   protocol: ProtocolManifest;
   /** With an ERC-6551 executor every request targets `account.execute(...)`. */
   executor?: TxExecutor;
+  /**
+   * Base Builder Codes (ERC-8021) appended to the `data` of every request. Default: DAC
+   * Cloud's own code. Pass `[yourCode, DAC_CLOUD_BUILDER_CODE]` to attribute your app as
+   * well, or `false` for no suffix. The suffix counts when `data` is sent as a
+   * transaction's calldata as it is; a wallet that wraps the request in a call of its
+   * own (a Safe, an ERC-4337 account) has to append a suffix to what it sends.
+   */
+  builderCodes?: BuilderCodesOption;
 }
 
 export interface DacTransactionBuilder {
@@ -95,21 +105,32 @@ export interface DacTransactionBuilder {
   approveErc20(args: {token: Address; spender: Address; amount: bigint}): TransactionRequest;
   transferErc20(args: {token: Address; to: Address; amount: bigint}): TransactionRequest;
   delegateVotes(args: {token: Address; delegatee: Address}): TransactionRequest;
+  /**
+   * Permissionless `registry.createAccount` for an NFT's token-bound account. Always a
+   * direct call from the signer, never wrapped in an executor: the account it would go
+   * through does not exist yet.
+   */
+  createErc6551Account(args: {implementation: Address; salt?: Hex; chainId?: bigint; tokenContract: Address; tokenId: bigint; registry?: Address}): TransactionRequest;
 }
 
 export function createDacTransactionBuilder(options: DacTxBuilderOptions): DacTransactionBuilder {
   const {chainId, fromAddress, protocol} = options;
   const executor: TxExecutor = options.executor ?? {kind: "eoa"};
+  const dataSuffix = builderCodeDataSuffix(options.builderCodes);
 
-  function tx(to: Address, abi: Parameters<typeof encodeFunctionData>[0]["abi"], functionName: string, args?: readonly unknown[]): TransactionRequest {
-    const call = wrapCallForExecutor(executor, {
-      to,
-      data: encodeFunctionData({abi, functionName, args: args as never}),
-    });
+  function tx(
+    to: Address,
+    abi: Parameters<typeof encodeFunctionData>[0]["abi"],
+    functionName: string,
+    args?: readonly unknown[],
+    opts: {direct?: boolean} = {},
+  ): TransactionRequest {
+    const inner: Erc6551Call = {to, data: encodeFunctionData({abi, functionName, args: args as never})};
+    const call = opts.direct ? inner : wrapCallForExecutor(executor, inner);
     return {
       to: call.to,
       from: fromAddress,
-      data: call.data,
+      data: appendDataSuffix(call.data, dataSuffix),
       value: call.value ?? 0n,
       chainId,
     };
@@ -302,6 +323,16 @@ export function createDacTransactionBuilder(options: DacTxBuilderOptions): DacTr
 
     delegateVotes({token, delegatee}) {
       return tx(token, erc20VotesAbi, "delegate", [delegatee]);
+    },
+
+    createErc6551Account({implementation, salt, chainId: accountChainId, tokenContract, tokenId, registry}) {
+      return tx(
+        registry ?? ERC6551_REGISTRY_ADDRESS,
+        erc6551RegistryAbi,
+        "createAccount",
+        [implementation, salt ?? ERC6551_ZERO_SALT, accountChainId ?? BigInt(chainId), tokenContract, tokenId],
+        {direct: true},
+      );
     },
   };
 }

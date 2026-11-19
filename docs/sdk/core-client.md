@@ -33,6 +33,42 @@ const core = createDacCoreClient({
 `fetchOptions` is forwarded to viem's HTTP transport — use it to inject the SIWE JWT
 required by the backend proxy.
 
+Other options: `pollingIntervalMs` (how often a sent transaction's receipt is polled
+for; default `1000`) and `builderCodes` (see below).
+
+## Transaction Attribution (Base Builder Code)
+
+Every transaction the client sends carries DAC Cloud's
+[Base Builder Code](https://docs.base.org/specifications/builder-codes/overview),
+`bc_5gl5e8w2` (exported as `DAC_CLOUD_BUILDER_CODE`), as an
+ERC-8021 data suffix at the very end of its calldata:
+
+```
+<calldata> ∥ "bc_5gl5e8w2" (ASCII) ∥ 0x0b (length) ∥ 0x00 (schema) ∥ 0x80218021802180218021802180218021
+```
+
+Base uses the suffix to attribute onchain activity to the app that produced it.
+Contracts ignore the extra 29 bytes, so a call does exactly what it did before; it costs
+a few hundred gas, and gas is estimated with the suffix in place. With an ERC-6551
+executor the suffix sits on the transaction's own calldata — the outer `execute(...)` —
+not on the call it carries. The suffix is sent on every chain; only Base reads it.
+
+An app built on the SDK can attribute itself as well, or opt out:
+
+```ts
+import { createDacCoreClient, DAC_CLOUD_BUILDER_CODE } from "@dac-cloud/core";
+
+createDacCoreClient({ ...options, builderCodes: ["bc_yourcode", DAC_CLOUD_BUILDER_CODE] });
+createDacCoreClient({ ...options, builderCodes: false });   // no suffix
+```
+
+Helpers: `builderCodeDataSuffix(codes?)` returns the suffix hex,
+`appendDataSuffix(data, suffix)` appends it, and `readBuilderCodes(data)` decodes the
+codes from a transaction's `input` (or a user operation's `callData`) — empty when
+there is no suffix. To check a sent transaction, look at the last 16 bytes of its input
+data on a block explorer (the repeating `8021` marker), or run
+`readBuilderCodes(tx.input)`.
+
 ## Acting Through an ERC-6551 Account
 
 ```ts

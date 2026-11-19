@@ -171,6 +171,12 @@ the most important live in `src/scenarios/fixtures/common.ts`:
   reverts `NoVotingPower` or `InsufficientBalance`. Raw-RPC write helpers
   (`mintMockToken`, `transferErc20`, `inviteAgentToDeal`) tick too; call `h.tick()`
   yourself after any other direct write
+- **Every CLI transaction is checked for the Base Builder Code.** After each write
+  (and each dry-run submission) the harness reads the transaction's calldata from the
+  local chain and fails the scenario unless it ends in the ERC-8021 suffix for
+  `bc_5gl5e8w2` (`BUILDER_CODE_SUFFIX` in `harness.ts`, written out as literal bytes).
+  `tba-agent-lifecycle` additionally asserts that for a token-bound account the suffix
+  sits on the outer `execute(...)` calldata, not on the call it carries
 - `proposeVoteExecute` — canonical DAC flow with `syncIndexer()` between propose and vote
 - `dealProposeVoteExecuteQuorum` — multi-voter deal flow, vote ascending by power,
   execute within ~100s of quorum (not `votingDuration`)

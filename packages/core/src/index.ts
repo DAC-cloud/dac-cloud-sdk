@@ -1,4 +1,5 @@
 export * from "./abi";
+export * from "./attribution";
 export * from "./client";
 export * from "./encoding";
 export * from "./errors";

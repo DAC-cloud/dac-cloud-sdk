@@ -51,7 +51,7 @@
     "@dac-cloud/manifests": "0.2.1",
     "commander": "^14.0.1",
     "dotenv": "^17.2.3",
-    "viem": "^2.39.0",
+    "viem": "^2.45.0",
     "zod": "^4.1.11"
   }
 }

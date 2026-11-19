@@ -36,6 +36,7 @@ import {
   votingProposalAbi,
   wrappedMainTokenAbi,
 } from "./abi";
+import {builderCodeDataSuffix, type BuilderCodesOption} from "./attribution";
 import {decodeDealParams, encodeExistingTokenConfig} from "./encoding";
 import {
   ERC6551_REGISTRY_ADDRESS,
@@ -82,6 +83,13 @@ export interface DacCoreOptions {
    * is most of the cost of a write on a 2-second chain.
    */
   pollingIntervalMs?: number;
+  /**
+   * Base Builder Codes (ERC-8021) appended to the calldata of every transaction this
+   * client sends. Default: DAC Cloud's own code (`DAC_CLOUD_BUILDER_CODE`). An app
+   * built on the SDK can attribute itself as well, e.g. `[yourCode, DAC_CLOUD_BUILDER_CODE]`,
+   * or pass `false` to send no suffix.
+   */
+  builderCodes?: BuilderCodesOption;
 }
 
 export interface DeployDacResult {
@@ -359,7 +367,11 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
   //   3. ERC-6551 — with an executor configured the call is re-targeted to
   //      `account.execute(to, 0, data, CALL)`; the inner events still carry
   //      their emitting contract's address, so receipt decoding is unchanged.
+  //   4. Attribution — the Builder Code suffix goes at the end of the transaction's
+  //      own calldata. For an ERC-6551 write that is the outer `execute(...)` call,
+  //      not the inner one. Gas is estimated with the suffix in place.
   const executor: TxExecutor = options.executor ?? {kind: "eoa"};
+  const dataSuffix = builderCodeDataSuffix(options.builderCodes);
 
   async function submitWrite<TAbi extends Abi, TFunctionName extends ContractFunctionName<TAbi, "nonpayable" | "payable">>(
     params: {
@@ -392,6 +404,7 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
     const gasEstimate = await publicClient.estimateContractGas({
       ...target,
       account,
+      dataSuffix,
     } as Parameters<typeof publicClient.estimateContractGas>[0]);
 
     const buffered = gasEstimate + (gasEstimate / 2n);
@@ -402,6 +415,7 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
       ...target,
       account,
       gas,
+      dataSuffix,
     } as Parameters<typeof walletClient.writeContract>[0]);
 
     const receipt = await publicClient.waitForTransactionReceipt({hash: txHash});

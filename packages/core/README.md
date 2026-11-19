@@ -176,6 +176,15 @@ All mutating client methods call `submitWrite`, which:
 This means a returned tx hash is guaranteed to be a mined, successful transaction — no
 need to check the receipt yourself.
 
+### Base Builder Code attribution
+
+Every transaction from the client, and every request from the transaction builder,
+ends in DAC Cloud's [Base Builder Code](https://docs.base.org/specifications/builder-codes/overview)
+(`DAC_CLOUD_BUILDER_CODE` = `bc_5gl5e8w2`) as an ERC-8021 calldata suffix. Contracts
+ignore the trailing bytes. Add your own code with
+`builderCodes: ["bc_yourcode", DAC_CLOUD_BUILDER_CODE]`, or pass `builderCodes: false`
+to send none. `readBuilderCodes(tx.input)` decodes what a transaction carries.
+
 ### `*Detailed` variants
 
 Methods like `createDealProposalDetailed`, `executeDealProposalDetailed` return

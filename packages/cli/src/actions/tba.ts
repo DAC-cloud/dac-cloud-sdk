@@ -69,19 +69,13 @@ async function cmdCreate(resolver: OptionResolver): Promise<void> {
   if (isDryRun(resolver)) {
     const ctx = await makeDryRunContext(resolver);
     const account = computeErc6551AccountAddress({...derivation, chainId: ctx.chainId, ...nft});
-    const {erc6551RegistryAbi} = await import("@dac-cloud/core");
-    const {encodeFunctionData} = await import("viem");
-    const transaction = {
-      to: derivation.registry,
-      from: ctx.fromAddress,
-      data: encodeFunctionData({
-        abi: erc6551RegistryAbi,
-        functionName: "createAccount",
-        args: [derivation.implementation, derivation.salt, BigInt(ctx.chainId), nft.tokenContract, nft.tokenId],
-      }),
-      value: 0n,
-      chainId: ctx.chainId,
-    };
+    const transaction = ctx.txBuilder.createErc6551Account({
+      implementation: derivation.implementation,
+      salt: derivation.salt,
+      tokenContract: nft.tokenContract,
+      tokenId: nft.tokenId,
+      registry: derivation.registry,
+    });
     printJson({action: "tba.create", dryRun: true, ...nft, ...derivation, account, transaction});
     return;
   }

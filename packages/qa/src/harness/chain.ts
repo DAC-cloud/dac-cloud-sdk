@@ -38,6 +38,12 @@ export async function setCode(config: QaConfig, address: string, code: string): 
   );
 }
 
+/** Calldata (`input`) of a mined or pending transaction; undefined when the node does not know the hash. */
+export async function getTransactionInput(rpcUrl: string, txHash: string): Promise<string | undefined> {
+  const tx = (await rpcCall(rpcUrl, "eth_getTransactionByHash", [txHash])) as {input?: string} | null;
+  return tx?.input;
+}
+
 export async function getBlockNumber(rpcUrl: string): Promise<bigint> {
   const result = await rpcCall(rpcUrl, "eth_blockNumber");
   return BigInt(result as string);

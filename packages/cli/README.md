@@ -252,6 +252,13 @@ dac deal propose request-tranche [rewards] --deal 0x<deal> --capital-call-nonce 
 For `core:dac-deal` request-tranche, the CLI sets `target` from the child capital
 call's treasury token, `i` from `cashAmount`, and `data = abi.encode(rewards, callHash)`.
 
+## Transaction Attribution
+
+Transactions sent by the CLI, and the unsigned ones `--dry-run` emits, end in DAC
+Cloud's [Base Builder Code](https://docs.base.org/specifications/builder-codes/overview)
+(`bc_5gl5e8w2`) as an ERC-8021 calldata suffix. It attributes the activity on Base and
+does not change what a call does.
+
 ## Helpful Patterns
 
 ```bash

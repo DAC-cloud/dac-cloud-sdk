@@ -1,3 +1,5 @@
+import {DAC_CLOUD_BUILDER_CODE, erc6551AccountAbi, readBuilderCodes} from "@dac-cloud/core";
+import {createPublicClient, decodeFunctionData, http, type Hex} from "viem";
 import {step} from "../harness/index.js";
 import type {Harness, Scenario} from "../harness/types.js";
 import {
@@ -166,6 +168,15 @@ export const tbaAgentLifecycleScenario: Scenario = {
       assert.truthy(sameAddress(cli.data.staker, tba.account), "CLI reports the account as the staker");
       assert.defined(cli.data.delegateTx, "auto-delegate executed through the account");
 
+      // Base Builder Code attribution rides on the transaction's own calldata: for a
+      // token-bound account that is the outer execute(...), not the call it carries.
+      const stakeTx = await createPublicClient({transport: http(config.localRpcUrl)}).getTransaction({hash: cli.data.txHash as Hex});
+      assert.truthy(sameAddress(stakeTx.to, tba.account), "the transaction is the account's execute(...)");
+      assert.equal(readBuilderCodes(stakeTx.input).join(","), DAC_CLOUD_BUILDER_CODE, "builder code at the end of the outer calldata");
+      const outer = decodeFunctionData({abi: erc6551AccountAbi, data: stakeTx.input});
+      assert.equal(outer.functionName, "execute", "outer call still decodes as execute(...) with the suffix appended");
+      assert.equal(readBuilderCodes((outer.args as readonly unknown[])[2] as Hex).length, 0, "the inner call carries no suffix of its own");
+
       await h.syncIndexer();
       const posCli = await h.dealView("positions", ["--deal-address", ctx.dealAddress]);
       const positions = posCli.data.positions as Array<Record<string, unknown>>;
@@ -198,6 +209,7 @@ export const tbaAgentLifecycleScenario: Scenario = {
       const tx = (result.cliData.transaction as Record<string, unknown>);
       assert.truthy(sameAddress(tx.to, tba.account), "dry-run tx targets the account (execute wrapper)");
       assert.truthy(sameAddress(tx.from, owner.address), "dry-run tx is signed by the owner");
+      assert.equal(readBuilderCodes(tx.data as Hex).join(","), DAC_CLOUD_BUILDER_CODE, "unsigned tx data ends in the builder code suffix");
       assert.equal(result.receipts.length, 1, "wrapped proposal tx broadcast");
 
       await h.syncIndexer();
