@@ -364,7 +364,8 @@ pattern in `dealProposeVoteExecuteQuorum`.
 reverts. The CLI uses a `submitWrite` helper that:
 
 1. Estimates gas, then writes with a **50% buffer** to absorb ERC20Votes checkpoint
-   variance (63/64-rule attrition during voting checkpoints).
+   variance (63/64-rule attrition during voting checkpoints), capped at 2^24 gas
+   (Base's per-transaction limit).
 2. Waits for the receipt and checks `status === "success"`, throwing if not.
 
 This makes the CLI's `txHash` output reliable for standard flows. For low-level paths
@@ -426,4 +427,4 @@ proposals, expect your tokens to share its locks.
 | `HoldersLimitReached()` | The deal already admitted 100 distinct stakers over its lifetime |
 | `DividendClaimWindowClosed()` | Dividend claim more than 365 days after the payout was executed |
 | `DividendClaimWindowOpen()` | `sweep-dividend` before the claim window closed |
-| `InsufficientGas()` | Not enough gas headroom for an isolated kernel hook: estimate, or use at least 3,000,000 for evaluations, closes and capital returns |
+| `InsufficientGas()` | Not enough gas headroom for a kernel hook: estimate, or use at least 8,000,000 for evaluations (a close needs its 5M stipend) and 3,000,000 for capital returns; on a deal approval, an evaluator activation hook ran out of gas (raise the limit) |

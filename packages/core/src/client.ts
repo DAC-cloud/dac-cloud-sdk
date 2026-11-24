@@ -47,6 +47,7 @@ import {
   type TxExecutor,
 } from "./erc6551";
 import {resolveSalt} from "./salt";
+import {MAX_TRANSACTION_GAS} from "./tx-builder";
 import {PROPOSAL_PHASE} from "./types";
 import type {
   CapitalCall,
@@ -203,6 +204,13 @@ export interface DacCoreClient {
   createDacManagementProposal(args: {dacCell: Address; params: ProposalParams}): Promise<{txHash: Hex; proposalId?: bigint; proposalAddress?: Address}>;
   voteProposal(args: {proposalAddress: Address; support: boolean}): Promise<Hex>;
   executeDacProposal(args: {dacCell: Address; proposalId: bigint}): Promise<Hex>;
+  /**
+   * `executeDacProposal` plus what the receipt says about a deal approval: an evaluator
+   * without an activation hook, or whose hook reverted for a reason of its own, is skipped
+   * (`EvaluatorActivationSkipped`) and the deal is approved regardless. The core
+   * revenue evaluator has no hook (it reads `approvedAt`), so it is always listed.
+   */
+  executeDacProposalDetailed(args: {dacCell: Address; proposalId: bigint}): Promise<{txHash: Hex; evaluatorActivationSkipped: Address[]}>;
   setGovernanceOraclePublisher(args: {governanceOracle: Address; publisher: Address; allowed: boolean}): Promise<Hex>;
   deactivateGovernanceOracle(args: {governanceOracle: Address; dac: Address}): Promise<Hex>;
   publishGovernanceOracleSnapshot(args: {governanceOracle: Address; dac: Address; proposalId: bigint; snapshotTime: bigint; merkleRoot: Hex; totalUnderlyingVotingPower: bigint}): Promise<Hex>;
@@ -407,9 +415,13 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
       dataSuffix,
     } as Parameters<typeof publicClient.estimateContractGas>[0]);
 
+    // The buffer never takes the limit past the per-transaction cap (2^24 on Base): a heavy
+    // evaluation that also closes a deal (5M close-hook stipend) can estimate above 11M,
+    // fits when sent at the cap, and would be refused by the node above it.
     const buffered = gasEstimate + (gasEstimate / 2n);
     const floor = 200_000n;
-    const gas = buffered > floor ? buffered : floor;
+    const capped = buffered < MAX_TRANSACTION_GAS ? buffered : (gasEstimate > MAX_TRANSACTION_GAS ? gasEstimate : MAX_TRANSACTION_GAS);
+    const gas = capped > floor ? capped : floor;
 
     const txHash = await walletClient.writeContract({
       ...target,
@@ -713,6 +725,7 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
       let proposalId: bigint | undefined;
       let dealCell: Address | undefined;
       let dealAddress: Address | undefined;
+      let evaluatorAddress: Address | undefined;
 
       for (const log of receipt.logs) {
         try {
@@ -726,14 +739,15 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
             proposalId = decoded.args.proposalId;
             dealCell = decoded.args.cell;
             dealAddress = decoded.args.deal;
-            break;
+          } else if (decoded.eventName === "EvaluatorAdded" && evaluatorAddress === undefined) {
+            evaluatorAddress = decoded.args.evaluatorAddr;
           }
         } catch {
           continue;
         }
       }
 
-      return {txHash, dealId, proposalId, dealCell, dealAddress};
+      return {txHash, dealId, proposalId, dealCell, dealAddress, evaluatorAddress};
     },
 
     async createDacManagementProposal({dacCell, params}) {
@@ -785,6 +799,27 @@ export function createDacCoreClient(options: DacCoreOptions): DacCoreClient {
         args: [proposalId],
       });
       return receipt.transactionHash;
+    },
+
+    async executeDacProposalDetailed({dacCell, proposalId}) {
+      const receipt = await submitWrite({
+        address: dacCell,
+        abi: dacCellAbi,
+        functionName: "executeDACProposal",
+        args: [proposalId],
+      });
+      const evaluatorActivationSkipped: Address[] = [];
+      for (const log of receipt.logs) {
+        try {
+          const decoded = decodeEventLog({abi: dealManagerAbi, data: log.data, topics: log.topics});
+          if (decoded.eventName === "EvaluatorActivationSkipped") {
+            evaluatorActivationSkipped.push(decoded.args.evaluator);
+          }
+        } catch {
+          continue;
+        }
+      }
+      return {txHash: receipt.transactionHash, evaluatorActivationSkipped};
     },
 
     async setGovernanceOraclePublisher({governanceOracle, publisher, allowed}) {

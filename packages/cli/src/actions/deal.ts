@@ -1180,7 +1180,7 @@ Complex payloads can use --input <json> (for example update-voting-config, treas
     notes: [
       "Until the deal's evaluationDeadline only an agent with stake in this deal may evaluate it (NotAllowed otherwise).",
       "After it, holders of the DAC's main token or idle agent token may as well (NotAuthorized otherwise).",
-      "An evaluation that closes the deal needs gas headroom for the close hook: estimate, or use at least 3,000,000.",
+      "An evaluation that closes the deal must leave the close hook its 5M gas stipend: estimate, or use at least 8,000,000.",
     ],
   });
   evaluate.action(async function handleEvaluate(evaluatorId: string | undefined) {

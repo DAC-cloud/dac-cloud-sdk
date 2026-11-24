@@ -93,7 +93,9 @@ All mutating methods route through an internal `submitWrite` helper that:
 
 1. Calls `estimateContractGas`, then `writeContract` with `gas = estimate + estimate/2`
    (50% buffer). This buffer absorbs ERC20Votes checkpoint variance — the OpenZeppelin
-   63/64-rule attrition during voting checkpoints can otherwise cause out-of-gas.
+   63/64-rule attrition during voting checkpoints can otherwise cause out-of-gas. The
+   buffered limit is capped at 2^24 (`MAX_TRANSACTION_GAS`, Base's per-transaction cap),
+   so a heavy evaluation that closes a deal still goes out.
 2. Waits for the receipt and **throws if `status !== "success"`** — viem's `writeContract`
    returns a hash even on revert, so this is the only way to guarantee success.
 
@@ -104,8 +106,11 @@ The estimate also covers the gas floors of isolated kernel hooks. An evaluation 
 closes a deal, a capital return (per funding token) and a vote or state read on a hybrid
 proposal still awaiting its oracle each guarantee their hook a stipend and revert
 `InsufficientGas` below it, so the estimator settles above the floor. If you send these
-calls yourself with a fixed limit, use at least 3,000,000 for `evaluateDeal`,
-`forceReturnCapital` and closes; unused gas is refunded.
+calls yourself with a fixed limit, use at least 8,000,000 for `evaluateDeal`
+(`EVALUATION_GAS_LIMIT`: a close needs 5M left for its hook) and 3,000,000 for
+`forceReturnCapital` (`HOOKED_CALL_GAS_LIMIT`); unused gas is refunded. A deal approval
+runs each evaluator's activation hook with no fixed limit and reverts `InsufficientGas`
+if a hook ran out of gas, so estimate it too.
 
 Gas estimation simulates against the **latest block**. Proposals read votes at the
 second before their creation, so on a chain that mines only when a transaction arrives
@@ -170,6 +175,7 @@ The client exposes 54 methods grouped below.
 | `createDacManagementProposal({ dacCell, params })` | Create DAC proposal. Returns `{txHash, proposalId, proposalAddress}` |
 | `voteProposal({ proposalAddress, support })` | Vote on any proposal (DAC or deal) |
 | `executeDacProposal({ dacCell, proposalId })` | Execute a passed DAC proposal |
+| `executeDacProposalDetailed({ dacCell, proposalId })` | Same + `{evaluatorActivationSkipped}`: evaluators a deal approval skipped (`EvaluatorActivationSkipped`; no hook, as for the revenue evaluator, or a hook that reverted) |
 | `getProposalResolution({ proposalAddress })` | Simulates `isResolved()` then `outcome()`. Returns `{resolved, outcome?}` — `outcome` is undefined while unresolved |
 | `checkProposalQualification({ votesToken, assetController, creator, qualification })` | Proposal-creation qualification as the contracts measure it: creator votes and votable supply at the second before the latest block. Returns `{qualified, reason?, snapshot, pastVotes, currentVotes, votableSupply, required}` |
 | `getPastVotableSupply({ assetController, timepoint })` | `IAssetController.getPastVotableSupply`: a proposal's quorum base |

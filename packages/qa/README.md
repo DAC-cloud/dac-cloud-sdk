@@ -67,7 +67,7 @@ ANTHROPIC_API_KEY=sk-... node packages/qa/dist/index.js
 | `deal-eval-slash` | deal, slash, multi-agent | Two agents, 0% progress, full slash, two liquidators |
 | `deal-eval-extension` | deal, extension | Milestone with extension configured, deadline extended once |
 | `deal-multi-milestone` | deal, multi-milestone, multi-agent | Three agents, two milestones, sequential eval, proportional claims |
-| `revenue-evaluator` | deal, revenue-evaluator | Revenue-based eval with 4 cycles, multi-tranche |
+| `revenue-evaluator` | deal, revenue-evaluator | Revenue-based eval with 4 cycles, multi-tranche; approval reports `evaluatorActivationSkipped` (the revenue evaluator has no activation hook) and the deal is approved regardless |
 
 ### Deal Governance
 
@@ -110,7 +110,7 @@ ANTHROPIC_API_KEY=sk-... node packages/qa/dist/index.js
 |----------|------|-------------|
 | `hybrid-fallback-paths` | dac, existing-token, hybrid, oracle, fallback | Oracle outage handling: `begin-warmup`, `activate-fallback`, `oracle set-publisher` / `deactivate`, `trigger-fallback`, phase state fields |
 | `deal-governance-toggles` | deal, dac, governance, whitelist, veto, revoke, recovery | `toggle-whitelist`, `enable-veto-right`, `revoke-agent-tokens` (+ controlled-address refusal), `recover-treasury`, `recover-profits` |
-| `governance-hardening` | dac, deal, governance, hardening, vote-lock, capital-call, evaluation | Nov 2026 hardening rules: `VotingNotStarted` in the creation second, creator vote lock (`locked-votes`, blocked re-delegation, indexed lock, expiry), capital-call expiry + high quorum (`join` hides and reverts an expired call), evaluation gating (`NotAllowed` / `NotAuthorized`), voting-config bounds, `ZeroStake` |
+| `governance-hardening` | dac, deal, governance, hardening, vote-lock, capital-call, evaluation | Nov 2026 hardening rules: `VotingNotStarted` in the creation second, creator vote lock (`locked-votes`, blocked re-delegation, indexed lock, expiry), capital-call expiry + high quorum (`join` hides and reverts an expired call), evaluation gating (`NotAllowed` / `NotAuthorized`), closing evaluation needs the 5M close-hook stipend (3M reverts `InsufficientGas`, `EVALUATION_GAS_LIMIT` passes), milestone evaluator activates without a skip, voting-config bounds, `ZeroStake` |
 | `hybrid-vote-retention` | dac, existing-token, hybrid, hardening, vote-lock, retention | Vote retention on an existing-token DAC: a holder below its retained share cannot vote (`VotesLocked`), a wrapped vote locks the share (`locked-votes`, indexer), unwrap blocked below the lock and free after expiry; recorded phase vs `effectivePhase` |
 
 ### NFT Agents
@@ -136,7 +136,7 @@ ANTHROPIC_API_KEY=sk-... node packages/qa/dist/index.js
 
 | Scenario | Tags | Description |
 |----------|------|-------------|
-| `dry-run-lifecycle` | dry-run, multisig | Full DAC + deal lifecycle in `--dry-run` mode (no broadcast) |
+| `dry-run-lifecycle` | dry-run, multisig | Full DAC + deal lifecycle in `--dry-run` mode (no broadcast); dry-run transactions are sent with their suggested `gas`, so the closing evaluation tests `EVALUATION_GAS_LIMIT` |
 | `dry-run-multi-tx` | dry-run, batching | Multi-transaction dry-run for Safe-style batching |
 
 ## Accounting Invariants

@@ -96,7 +96,7 @@ export const DAC_ERROR_HINTS: Record<string, string> = {
   HoldersLimitReached: "The deal already admitted 100 distinct stakers over its lifetime; no new staker can join.",
   DividendClaimWindowClosed: "The dividend payout can only be claimed for 365 days after it was executed.",
   DividendClaimWindowOpen: "The payout's claim window is still open; unclaimed dividends can be swept only after it closes.",
-  InsufficientGas: "The call needs more gas headroom for an isolated kernel hook. Use eth_estimateGas, or a gas limit of at least 3,000,000 for evaluations, closes and capital returns.",
+  InsufficientGas: "The call needs more gas headroom for a kernel hook. Use eth_estimateGas, or a gas limit of at least 8,000,000 for evaluations (a close needs its 5M stipend), 3,000,000 for capital returns; a deal approval whose evaluator activation hook ran out of gas needs a higher limit.",
 };
 
 export const commonOZErrorSignatures = [

@@ -60,9 +60,10 @@ interface TransactionRequest {
   data: `0x${string}`;
   value: bigint;
   // Gas is left to the signer to estimate, except for calls with an on-chain gas
-  // floor (evaluateDeal, forceReturnCapital): those carry a suggested limit of
-  // 3,000,000 (HOOKED_CALL_GAS_LIMIT), because they revert InsufficientGas under a
-  // low limit. Estimating still gives the tightest value.
+  // floor, which revert InsufficientGas under a low limit: evaluateDeal carries
+  // 8,000,000 (EVALUATION_GAS_LIMIT; a closing evaluation must leave the close hook
+  // its 5M stipend), forceReturnCapital 3,000,000 (HOOKED_CALL_GAS_LIMIT).
+  // Estimating still gives the tightest value.
   gas?: bigint;
 }
 ```

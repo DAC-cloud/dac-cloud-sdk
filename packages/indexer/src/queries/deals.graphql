@@ -49,6 +49,7 @@ fragment DealViewFields on Deal {
   holdersCount
   approvedAt
   closeHookFailed
+  evaluatorActivationSkipped
   currentStakedAmount
   totalStakedAmount
   totalReleasedStakeAmount

@@ -213,7 +213,9 @@ Lifecycle: `active`, `closed`, `recovered`, `approveDeadline`, `evaluationDeadli
 `dealDeadline`, `approvedAt` (approval timestamp; evaluators measure from it),
 `holdersCount` (distinct stakers over the deal's lifetime, capped at 100 on-chain),
 `closeHookFailed` (the deal closed although its module's close hook failed — a warning,
-not a failed close).
+not a failed close), `evaluatorActivationSkipped` (at approval an evaluator had no
+activation hook or its hook reverted — always `true` for a revenue-evaluator deal; the
+approval went through).
 
 ### `DealAgentPosition`
 

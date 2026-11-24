@@ -170,7 +170,8 @@ obtain a SIWE JWT and pass it via `fetchOptions.headers.authorization`. The CLI'
 All mutating client methods call `submitWrite`, which:
 
 1. Estimates gas, then writes with `gas = estimate + estimate/2` (50% buffer for
-   ERC20Votes checkpoint 63/64-rule attrition).
+   ERC20Votes checkpoint 63/64-rule attrition), capped at the 2^24 per-transaction
+   limit (`MAX_TRANSACTION_GAS`).
 2. Waits for the receipt and throws if `status !== "success"`.
 
 This means a returned tx hash is guaranteed to be a mined, successful transaction — no

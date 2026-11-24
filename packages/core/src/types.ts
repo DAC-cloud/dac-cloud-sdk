@@ -220,7 +220,8 @@ export interface TransactionRequest {
   chainId: number;
   /**
    * Suggested gas limit, set only for calls with an on-chain gas floor (deal
-   * evaluation, capital return): they revert `InsufficientGas` under a low limit.
+   * evaluation: 8M, a close needs its 5M stipend; capital return: 3M): they revert
+   * `InsufficientGas` under a low limit.
    * `eth_estimateGas` finds the right value; use this when you cannot estimate.
    */
   gas?: bigint;

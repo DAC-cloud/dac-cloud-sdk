@@ -33,11 +33,23 @@ import type {
 const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as const;
 
 /**
- * Gas limit suggested for calls with an on-chain gas floor. An evaluation that closes a
- * deal and a capital return guarantee each isolated hook about 1M gas and revert
- * `InsufficientGas` otherwise; unused gas is refunded.
+ * Gas limit suggested for a capital return (`forceReturnCapital`): each funding token's
+ * turn is guaranteed 1M gas and the call reverts `InsufficientGas` below it; unused gas
+ * is refunded.
  */
 export const HOOKED_CALL_GAS_LIMIT = 3_000_000n;
+
+/**
+ * Gas limit suggested for `evaluateDeal`. An evaluation that closes the deal must still
+ * have the close hook's 5M stipend available when it reaches the close and reverts
+ * `InsufficientGas` otherwise; the rest covers the evaluation itself at an ordinary
+ * holder count. A deal near its 100-holder cap with several slash/convert results needs
+ * more: estimate (up to the 2^24 transaction cap on Base). Unused gas is refunded.
+ */
+export const EVALUATION_GAS_LIMIT = 8_000_000n;
+
+/** Per-transaction gas cap on Base (2^24, EIP-7825). `submitWrite` never sets a buffered limit above it. */
+export const MAX_TRANSACTION_GAS = 16_777_216n;
 
 export interface DacTxBuilderOptions {
   chainId: number;
@@ -270,7 +282,7 @@ export function createDacTransactionBuilder(options: DacTxBuilderOptions): DacTr
     },
 
     evaluateDeal({dealManager, dealId, evaluatorId}) {
-      return {...tx(dealManager, dealManagerAbi, "evaluateDeal", [dealId, evaluatorId]), gas: HOOKED_CALL_GAS_LIMIT};
+      return {...tx(dealManager, dealManagerAbi, "evaluateDeal", [dealId, evaluatorId]), gas: EVALUATION_GAS_LIMIT};
     },
 
     forceReturnCapital({dealManager, dealId}) {

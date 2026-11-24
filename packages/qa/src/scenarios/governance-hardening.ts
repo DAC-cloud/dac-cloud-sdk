@@ -1,4 +1,4 @@
-import {dacCellAbi, dealManagerAbi, formatViemError, votingProposalAbi} from "@dac-cloud/core";
+import {dacCellAbi, dealManagerAbi, EVALUATION_GAS_LIMIT, formatViemError, HOOKED_CALL_GAS_LIMIT, votingProposalAbi} from "@dac-cloud/core";
 import {createPublicClient, http, type Address, type Hex} from "viem";
 import {step} from "../harness/index.js";
 import type {CliResult, Harness, Scenario} from "../harness/types.js";
@@ -22,7 +22,8 @@ function errorText(cli: CliResult): string {
  * added. Each rule is checked where a user meets it (the CLI) and, where the CLI only
  * pre-checks, against the contract itself by simulation.
  *
- *   1. Deal facts: `approvedAt` and `holdersCount` are indexed; a zero stake is refused
+ *   1. Deal facts: `approvedAt` and `holdersCount` are indexed, the milestone evaluator
+ *      activated without a skip; a zero stake is refused
  *   2. Voting-config bounds: a sub-0.1% quorum and quorum > high quorum are refused
  *   3. Vote in the creation second reverts `VotingNotStarted`
  *   4. Vote lock: with qualification > 0 the creator's qualifying votes are locked for
@@ -33,7 +34,8 @@ function errorText(cli: CliResult): string {
  *      from `join` and reverts `CapitalCallExpired`
  *   6. Evaluation gating: a non-staker cannot evaluate before `evaluationDeadline`
  *      (`NotAllowed`); after it a main-token holder can, a stranger cannot
- *      (`NotAuthorized`); the evaluation closes the deal through the close hook
+ *      (`NotAuthorized`); the evaluation closes the deal through the close hook, which
+ *      needs its 5M stipend (a 3M limit reverts `InsufficientGas`, 8M passes)
  */
 export const governanceHardeningScenario: Scenario = {
   name: "governance-hardening",
@@ -85,6 +87,8 @@ export const governanceHardeningScenario: Scenario = {
       assert.truthy(BigInt(String(deal.approvedAt ?? "0")) > 0n, "indexer: approvedAt recorded at approval");
       assert.equal(String(deal.holdersCount), "1", "indexer: one distinct staker (holdersCount)");
       assert.equal(deal.closeHookFailed, false, "indexer: no close-hook failure");
+      // The milestone evaluator implements onDealActivated: approval ran it, nothing skipped.
+      assert.equal(deal.evaluatorActivationSkipped, false, "indexer: milestone evaluator activated at approval (no EvaluatorActivationSkipped)");
       return {cli, command: ["deal", "view", "deal"], indexerSnapshot: deal};
     });
 
@@ -346,12 +350,13 @@ export const governanceHardeningScenario: Scenario = {
     // PHASE 5: who may evaluate, and when
     // ══════════════════════════════════════════════════════════════
 
-    const simulateEvaluate = (caller: string) => publicClient.simulateContract({
+    const simulateEvaluate = (caller: string, gas?: bigint) => publicClient.simulateContract({
       address: ctx.dealManagerAddress as Address,
       abi: dealManagerAbi,
       functionName: "evaluateDeal",
       args: [BigInt(ctx.dealNumericId), 0n],
       account: caller as Address,
+      gas,
     });
 
     await step(h, "non-staker-cannot-evaluate-early", async () => {
@@ -380,6 +385,23 @@ export const governanceHardeningScenario: Scenario = {
         () => simulateEvaluate(stranger.address),
       );
       return {cli: observed({error: message}), command: ["simulate evaluateDeal", "(stranger, late)"]};
+    });
+
+    await step(h, "closing-evaluation-keeps-close-stipend", async () => {
+      // This evaluation slashes in full and closes the deal. The close hook is guaranteed
+      // 5M gas (contracts 18b3f57; was 1M), so the old 3M suggestion no longer reaches the
+      // close, while the current EVALUATION_GAS_LIMIT does.
+      const message = await expectRevert(
+        `a closing evaluation at ${HOOKED_CALL_GAS_LIMIT} gas reverts InsufficientGas (close-hook stipend is 5M)`,
+        "InsufficientGas",
+        () => simulateEvaluate(holder.address, HOOKED_CALL_GAS_LIMIT),
+      );
+      await simulateEvaluate(holder.address, EVALUATION_GAS_LIMIT);
+      assert.truthy(true, `a closing evaluation at EVALUATION_GAS_LIMIT (${EVALUATION_GAS_LIMIT}) simulates cleanly`);
+      return {
+        cli: observed({lowLimit: HOOKED_CALL_GAS_LIMIT, lowLimitError: message, suggestedLimit: EVALUATION_GAS_LIMIT}),
+        command: ["simulate evaluateDeal", "(holder, gas limits)"],
+      };
     });
 
     await step(h, "holder-evaluates-after-deadline", async () => {

@@ -823,14 +823,18 @@ async function cmdExecute(resolver: OptionResolver, proposalIdText: string): Pro
   const proposalAddress = proposal.proposalAddress ? asAddress(proposal.proposalAddress, "Proposal address") : undefined;
 
 
-  const txHash = await core.executeDacProposal({dacCell: dac, proposalId});
+  const result = await core.executeDacProposalDetailed({dacCell: dac, proposalId});
 
   printJson({
     action: "dac.execute",
     dac,
     proposalId,
     proposalAddress,
-    txHash,
+    txHash: result.txHash,
+    // A deal approval went through, but these evaluators had no activation hook or their
+    // hook reverted: they take their references on their own (the revenue evaluator
+    // always, from approvedAt).
+    evaluatorActivationSkipped: result.evaluatorActivationSkipped.length > 0 ? result.evaluatorActivationSkipped : undefined,
   });
 }
 

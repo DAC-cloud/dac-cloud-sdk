@@ -200,6 +200,15 @@ dac execute 1 --dac 0x<dac>
 Execute a proposal that has passed quorum and is within the execution validity window
 (`[resolutionTime, resolutionTime + executionValidityDuration]`).
 
+Executing a deal's approval proposal calls the activation hook
+(`onDealActivated`) of every evaluator on the deal, with no fixed gas limit. An evaluator
+without the hook, or whose hook reverts for a reason of its own, is skipped and the deal
+is approved regardless; the output then lists it in `evaluatorActivationSkipped` (also
+`evaluatorActivationSkipped` on the deal in `dac deal view deal`). The core revenue
+evaluator has no hook (it measures from `approvedAt`), so it is always listed; the
+milestone evaluator has one. A hook that ran out of gas reverts the whole approval with
+`InsufficientGas`: the CLI estimates; an external signer with a fixed limit has to raise it.
+
 > **Heads up.** If the proposal has expired, the CLI may exit with code 0 and empty
 > output — verify state with `dac view proposal <id>` before assuming success.
 

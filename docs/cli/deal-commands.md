@@ -342,9 +342,11 @@ dac deal evaluate --deal 0x<deal>
 dac deal evaluate --deal 0x<deal> --evaluator-id 0
 ```
 
-An evaluation that closes the deal guarantees the module's close hook about 1M gas and
-reverts `InsufficientGas` under a low limit; the CLI estimates, external signers should
-use at least 3,000,000 (the dry-run transaction carries that as `gas`). The deal closes
+An evaluation that closes the deal guarantees the module's close hook 5M gas and
+reverts `InsufficientGas` if that much is not left when the close is reached; the CLI
+estimates, external signers should use at least 8,000,000 (the dry-run transaction
+carries that as `gas`). A deal near its 100-holder cap whose closing evaluation also
+carries several slash/convert results needs more: estimate. The deal closes
 even when the close hook fails: the output then has `closeHookFailed: true` (a warning
 on a closed deal, also `closeHookFailed` in `dac deal view deal`). Funding tokens the
 capital return could not move are listed in `capitalReturnFailedTokens`.
@@ -353,7 +355,10 @@ capital return could not move are listed in `capitalReturnFailedTokens`.
 approval timestamp. The revenue evaluator counts cycles from
 `max(evaluationStart, approvedAt)`, so no cycle is counted while the DAC was still
 voting on the deal; the milestone evaluator takes growth-mode reference prices at
-approval.
+approval through its activation hook. An evaluator without the hook, or whose hook
+reverted, is reported as `evaluatorActivationSkipped` (on `dac execute` of the approval
+and on the deal in `dac deal view deal`) and takes its references at its first
+evaluation; the revenue evaluator is always reported, as it has no hook.
 
 **Evaluator outcomes:**
 

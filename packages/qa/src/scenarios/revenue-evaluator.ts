@@ -72,6 +72,8 @@ export const revenueEvaluatorScenario: Scenario = {
       "--config", config.configPath, "--pretty-print",
     ]);
     const dacAddress = createCli.data.dac as string;
+    // `join` resolves the DAC and its root capital call through the indexer.
+    await h.syncIndexer();
 
     await h.cli(["join", "--dac", dacAddress, "--auto-approve", "--config", config.configPath, "--pretty-print"]);
     await h.cli(["delegate", "--delegatee", founderWallet.address, "--dac", dacAddress, "--config", config.configPath, "--pretty-print"]);
@@ -141,6 +143,7 @@ export const revenueEvaluatorScenario: Scenario = {
     const dealCell = dealCli.data.dealCell as string;
     const dealNumericId = String(dealCli.data.dealId ?? "");
     const dealProposalId = String(dealCli.data.dacProposalId ?? "");
+    const evaluatorAddress = String(dealCli.data.evaluatorAddress ?? "");
     h.log(`Revenue deal: address=${dealAddress}, cell=${dealCell}`);
 
     await h.syncIndexer();
@@ -153,8 +156,23 @@ export const revenueEvaluatorScenario: Scenario = {
     await h.advanceTime(10);
     await h.cli(["vote", "proposal", dealProposalId, "true", "--dac", dacAddress, "--config", config.configPath, "--pretty-print"]);
     await h.advanceTime(3700);
-    await h.cli(["execute", dealProposalId, "--dac", dacAddress, "--config", config.configPath, "--pretty-print"]);
-    await h.syncIndexer();
+    await step(h, "approve-deal-activation-skipped", async () => {
+      // RevenueBasedEvaluator has no onDealActivated hook (it counts cycles from
+      // approvedAt), so the approval reports it skipped and goes through regardless.
+      const cli = await h.cli(["execute", dealProposalId, "--dac", dacAddress, "--config", config.configPath, "--pretty-print"]);
+      assert.defined(cli.data.txHash, "deal approval executed");
+      const skipped = ((cli.data.evaluatorActivationSkipped as string[] | undefined) ?? []).map((a) => a.toLowerCase());
+      assert.equal(skipped.length, 1, "approval reports one skipped evaluator activation");
+      assert.equal(skipped.includes(evaluatorAddress.toLowerCase()), true, "the skipped evaluator is the deal's revenue evaluator");
+
+      await h.syncIndexer();
+      const dealCliView = await h.dealView("deal", ["--deal-address", dealAddress]);
+      const deal = dealCliView.data.deal as Record<string, unknown>;
+      assert.equal(deal.active, true, "deal approved although the activation was skipped");
+      assert.truthy(BigInt(String(deal.approvedAt ?? "0")) > 0n, "indexer: approvedAt recorded");
+      assert.equal(deal.evaluatorActivationSkipped, true, "indexer: Deal.evaluatorActivationSkipped");
+      return {cli, command: ["execute", "(deal approval)"], indexerSnapshot: deal};
+    });
     // Treasury now has 5k underlying from the deal funding
 
     // ══════════════════════════════════════════════════════════════

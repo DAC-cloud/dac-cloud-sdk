@@ -138,6 +138,9 @@ dac execute <proposalId> --dac 0x<dac>
 ```
 
 After execution the deal is `active=true`. Pre-approval staking and invites are closed.
+If the output lists `evaluatorActivationSkipped`, an evaluator had no activation hook (the
+revenue evaluator, which measures from `approvedAt`) or its hook reverted; the deal is
+approved either way.
 
 ## 6. Active Staking (Post-Approval)
 

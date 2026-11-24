@@ -24,6 +24,8 @@ export interface DryRunTx {
   data: Hex;
   value: string | number;
   chainId: number;
+  /** Suggested limit for calls with an on-chain gas floor; sent as given, so it is tested. */
+  gas?: string | number;
 }
 
 export interface DryRunSubmitResult {
@@ -121,6 +123,9 @@ export function createSubmitDryRun(
         to: tx.to,
         data: tx.data,
         value,
+        // An external signer that cannot estimate uses the suggested limit; send exactly
+        // that, so a floor the suggestion no longer clears fails here.
+        gas: tx.gas !== undefined ? BigInt(tx.gas) : undefined,
       });
       const receipt = await publicClient.waitForTransactionReceipt({hash});
       if (receipt.status !== "success") {

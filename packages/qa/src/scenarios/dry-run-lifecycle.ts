@@ -1,6 +1,7 @@
 import {writeFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {EVALUATION_GAS_LIMIT} from "@dac-cloud/core";
 import type {Harness, Scenario} from "../harness/types.js";
 import {getChainTimestamp, resolveUnderlyingToken, ZERO_ADDR} from "./fixtures/common.js";
 
@@ -242,11 +243,15 @@ export const dryRunLifecycleScenario: Scenario = {
     const advance = Math.max(milestoneTs - currentTs + 3600, 3600);
     await h.advanceTime(advance);
 
-    await h.submitDryRun("founder", [
+    // The evaluation closes the deal, so it must leave the close hook its 5M stipend: the
+    // dry-run carries the suggested EVALUATION_GAS_LIMIT and is sent with exactly that.
+    const evalSubmit = await h.submitDryRun("founder", [
       "deal", "evaluate",
       "--deal-id", dealNumericId,
       "--dac", dacAddress,
     ]);
+    const evalTx = evalSubmit.cliData.transaction as {gas?: string | number} | undefined;
+    assert.equal(String(evalTx?.gas ?? ""), EVALUATION_GAS_LIMIT.toString(), "dry-run evaluate suggests EVALUATION_GAS_LIMIT");
     await h.syncIndexer();
 
     const evalView = await h.dealView("deal", ["--deal-address", dealAddress]);
