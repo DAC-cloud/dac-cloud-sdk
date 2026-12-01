@@ -1,6 +1,6 @@
 {
   "name": "@dac-cloud/cli",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "JSON-first CLI for operating DACs and Deals on the DAC Cloud protocol.",
   "keywords": [
     "dac-cloud",
@@ -46,9 +46,9 @@
     "access": "public"
   },
   "dependencies": {
-    "@dac-cloud/core": "0.3.0",
-    "@dac-cloud/indexer": "0.3.0",
-    "@dac-cloud/manifests": "0.3.0",
+    "@dac-cloud/core": "0.4.0",
+    "@dac-cloud/indexer": "0.4.0",
+    "@dac-cloud/manifests": "0.4.0",
     "commander": "^14.0.1",
     "dotenv": "^17.2.3",
     "viem": "^2.45.0",
