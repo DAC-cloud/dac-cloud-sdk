@@ -161,7 +161,7 @@ Output:
 {
   "action": "discover",
   "wallet": "0x...",
-  "chains": [31337, 84532],
+  "chains": [8453, 84532],
   "byChain": {
     "31337": [
       {"chainId": 31337, "address": "0x...", "name": "Acme", "mode": "NATIVE",

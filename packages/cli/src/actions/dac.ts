@@ -42,7 +42,7 @@ import {
 } from "./shared";
 import {addCommandHelp, applyOptions, type OptionKey} from "../cli/options";
 import type {OptionResolver} from "../runtime/config";
-import {authOptionsFromResolver, makeCoreContext, makeDryRunContext, makeIndexer, makeReadOnlyCoreContext, resolveApiUrl} from "../runtime/chain";
+import {authOptionsFromResolver, DEFAULT_CHAIN_ID, makeCoreContext, makeDryRunContext, makeIndexer, makeReadOnlyCoreContext, resolveApiUrl} from "../runtime/chain";
 import {printJson, readJsonFile} from "../runtime/io";
 import {deriveHybridPhase} from "@dac-cloud/indexer";
 import {discover} from "../auth/api.js";
@@ -1624,7 +1624,7 @@ async function cmdDiscover(resolver: OptionResolver): Promise<void> {
     ? accountFromPrivateKey(privateKeyRaw as Hex)
     : undefined;
 
-  const authToken = await resolveAuthToken(authOptionsFromResolver(resolver, {chainId: chainId ?? 84532, account, dacs: []}));
+  const authToken = await resolveAuthToken(authOptionsFromResolver(resolver, {chainId: chainId ?? DEFAULT_CHAIN_ID, account, dacs: []}));
 
   const result = await discover(apiUrl, authToken, chainId ?? undefined);
   printJson({action: "discover", ...result});

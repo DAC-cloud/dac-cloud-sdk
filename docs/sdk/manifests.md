@@ -51,7 +51,7 @@ subset is `PROTOCOL_MANIFEST_CORE_ADDRESS_KEYS` (3 keys).
 ```typescript
 import { fetchManifest } from "@dac-cloud/manifests";
 
-const protocol = await fetchManifest(31337, "https://api.dac.cloud");
+const protocol = await fetchManifest(8453, "https://api.dac.cloud"); // Base mainnet
 ```
 
 `fetchManifest(chainId, apiUrl)` issues a GET to `${apiUrl}/manifest/${chainId}`, parses
@@ -98,10 +98,8 @@ const factory = requireProtocolAddress(protocol, "permit2TreasuryFactory");
 ```
 
 This lets clients fail fast with a meaningful error when running against a partial
-deployment (e.g. testnet that hasn't deployed the revenue evaluator yet). For example,
-the Base Sepolia (`84532`) deployment predates AgentDeal — `agentDealFactory` /
-`agentDealImpl` are absent there until the protocol is redeployed, so `core:agent-deal`
-cannot be used on it yet.
+deployment (e.g. a chain that has not deployed every factory). Base mainnet (`8453`) and
+Base Sepolia (`84532`) currently carry the same, complete set of addresses.
 
 ## Type Guards
 
@@ -126,9 +124,9 @@ chains in this package; the backend owns the list of supported chains.
 To work across chains in one process:
 
 ```typescript
-const [manifest31337, manifest84532] = await Promise.all([
-  fetchManifest(31337, apiUrl),
-  fetchManifest(84532, apiUrl),
+const [mainnet, sepolia] = await Promise.all([
+  fetchManifest(8453, apiUrl),   // Base mainnet
+  fetchManifest(84532, apiUrl),  // Base Sepolia
 ]);
 ```
 

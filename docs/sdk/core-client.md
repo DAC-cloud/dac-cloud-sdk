@@ -9,21 +9,14 @@ reads.
 ```typescript
 import { createDacCoreClient, accountFromPrivateKey } from "@dac-cloud/core";
 import { fetchManifest } from "@dac-cloud/manifests";
-import { defineChain } from "viem";
+import { base } from "viem/chains"; // Base mainnet (8453); baseSepolia for 84532
 
 const account = accountFromPrivateKey("0x...");
-const protocol = await fetchManifest(31337, "https://api.dac.cloud");
-
-const chain = defineChain({
-  id: 31337,
-  name: "dac-31337",
-  nativeCurrency: { name: "ETH", symbol: "ETH", decimals: 18 },
-  rpcUrls: { default: { http: ["https://api.dac.cloud/rpc/31337"] } },
-});
+const protocol = await fetchManifest(8453, "https://api.dac.cloud");
 
 const core = createDacCoreClient({
-  chain,
-  rpcUrl: "https://api.dac.cloud/rpc/31337",
+  chain: base,
+  rpcUrl: "https://api.dac.cloud/rpc/8453",
   account,
   protocol,
   fetchOptions: { headers: { authorization: `Bearer ${jwt}` } },

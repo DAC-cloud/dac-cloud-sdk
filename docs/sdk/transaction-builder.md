@@ -14,10 +14,10 @@ The CLI's `--dry-run` flag uses this internally.
 import { createDacTransactionBuilder } from "@dac-cloud/core";
 import { fetchManifest } from "@dac-cloud/manifests";
 
-const protocol = await fetchManifest(31337, "https://api.dac.cloud");
+const protocol = await fetchManifest(8453, "https://api.dac.cloud"); // Base mainnet
 
 const txBuilder = createDacTransactionBuilder({
-  chainId: 31337,
+  chainId: 8453,
   fromAddress: "0x<sender>",
   protocol,
 });
@@ -145,7 +145,7 @@ Output:
   "dac": "0x...",
   "proposalType": "mint-agent-tokens",
   "transaction": {
-    "chainId": 31337,
+    "chainId": 8453,
     "from": "0x...",
     "to": "0x...",   // DACCell.createManagementProposal
     "data": "0x...",

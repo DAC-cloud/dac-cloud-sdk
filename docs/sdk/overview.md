@@ -42,12 +42,13 @@ contracts. Exports:
 ```typescript
 import { createDacCoreClient, accountFromPrivateKey } from "@dac-cloud/core";
 import { fetchManifest } from "@dac-cloud/manifests";
+import { base } from "viem/chains"; // Base mainnet (8453); baseSepolia for 84532
 
 const account = accountFromPrivateKey("0x...");
-const protocol = await fetchManifest(31337, "https://api.dac.cloud");
+const protocol = await fetchManifest(8453, "https://api.dac.cloud");
 const core = createDacCoreClient({
-  chain,
-  rpcUrl: "https://api.dac.cloud/rpc/31337",
+  chain: base,
+  rpcUrl: "https://api.dac.cloud/rpc/8453",
   account,
   protocol,
   fetchOptions: { headers: { authorization: `Bearer ${jwt}` } },
@@ -70,7 +71,7 @@ const indexer = createIndexerClient({
 });
 
 const dac = await indexer.dacs.getByAddress("0x...");
-const positions = await indexer.deals.listAgentPositions("31337:0x...");
+const positions = await indexer.deals.listAgentPositions("8453:0x...");
 ```
 
 Namespaces: `dacs`, `deals`, `agentDeals`, `proposals`, `accounts`, `treasury`, `oracle`,
@@ -84,7 +85,7 @@ Per-chain protocol manifest types and HTTP loader.
 ```typescript
 import { fetchManifest } from "@dac-cloud/manifests";
 
-const protocol = await fetchManifest(31337, "https://api.dac.cloud");
+const protocol = await fetchManifest(8453, "https://api.dac.cloud"); // Base mainnet
 // protocol.dacFactory, protocol.coreModuleFactory, protocol.permit2, ...
 ```
 

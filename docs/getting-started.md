@@ -39,7 +39,7 @@ The CLI resolves options in priority order:
 
 ```env
 DAC_PRIVATE_KEY=0x<your-32-byte-hex-key>
-DAC_CHAIN_ID=84532
+DAC_CHAIN_ID=8453          # Base mainnet; 84532 for Base Sepolia
 DAC_API_URL=https://api.dac.cloud
 # Auth fields are written automatically by `dac auth login`:
 # DAC_AUTH_TOKEN=<jwt>
@@ -50,9 +50,22 @@ DAC_API_URL=https://api.dac.cloud
 
 | Option | Default |
 |--------|---------|
-| `--chain-id` | `84532` (Base Sepolia) |
+| `--chain-id` | `8453` (Base mainnet) |
 | `--api-url` | `https://api.dac.cloud` |
 | `--private-key` | **required** — no default; supply via flag, config, or `DAC_PRIVATE_KEY` env var |
+
+### Networks
+
+| Network | Chain ID | Notes |
+|---------|----------|-------|
+| Base mainnet | `8453` | Default since 0.4.0. Real funds. |
+| Base Sepolia | `84532` | Testnet; the default before 0.4.0 |
+| Local anvil | `31337` | Development and the QA harness, with a local backend |
+
+Set `DAC_CHAIN_ID` in every config. A command that talks to the chain (writes, dry-runs,
+on-chain reads) without it prints a note on stderr that it is using Base mainnet. A config written for an older
+release without `DAC_CHAIN_ID` now targets mainnet: add `DAC_CHAIN_ID=84532` to stay on
+the testnet. Sessions are per chain, so switching chains logs in again.
 
 The CLI **does not** accept `--rpc-url` or `--indexer-url` directly; both are derived from
 `--api-url` and `--chain-id`. The backend proxies RPC at `${apiUrl}/rpc/${chainId}` and

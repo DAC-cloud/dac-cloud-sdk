@@ -8,7 +8,7 @@ interface CliOptionSpec {
 const OPTION_SPECS = {
   config: {flags: "--config <path>", description: "Path to .env config file"},
   "private-key": {flags: "--private-key <hex>", description: "EOA private key"},
-  "chain-id": {flags: "--chain-id <number>", description: "Chain id"},
+  "chain-id": {flags: "--chain-id <number>", description: "Chain id: 8453 Base (default), 84532 Base Sepolia, 31337 local"},
   "api-url": {flags: "--api-url <url>", description: "DAC Cloud backend API URL"},
 
   name: {flags: "--name <string>", description: "Name of the entity"},

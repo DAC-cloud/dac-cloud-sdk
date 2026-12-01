@@ -6,7 +6,7 @@ import {accountFromPrivateKey} from "@dac-cloud/core";
 import type {Hex} from "viem";
 import {applyOptions, type OptionKey} from "../cli/options.js";
 import {loadOptionResolver, writeConfigKey, removeConfigKey} from "../runtime/config.js";
-import {resolveApiUrl} from "../runtime/chain.js";
+import {resolveApiUrl, resolveChainId} from "../runtime/chain.js";
 import {printJson} from "../runtime/io.js";
 import {getMe, logout as apiLogout} from "./api.js";
 import {autoAuth, requestChallenge, verifyChallenge, readExistingToken} from "./flows.js";
@@ -39,7 +39,7 @@ export function registerAuthCommands(
   loginCmd.action(async function handleLogin(this: Command) {
     const opts = this.optsWithGlobals();
     const resolver = await resolverFactory(opts);
-    const chainId = resolver.resolveNumber("chain-id") ?? 84532;
+    const chainId = resolveChainId(resolver);
     const apiUrl = resolveApiUrl(resolver);
     const privateKey = resolver.requireString("private-key",
       "Login requires a private key. Use 'dac auth challenge' for external signing.");
@@ -86,7 +86,7 @@ export function registerAuthCommands(
   challengeCmd.action(async function handleChallenge(this: Command) {
     const opts = this.optsWithGlobals();
     const resolver = await resolverFactory(opts);
-    const chainId = resolver.resolveNumber("chain-id") ?? 84532;
+    const chainId = resolveChainId(resolver);
     const apiUrl = resolveApiUrl(resolver);
     const configPath = resolver.resolveString("config") ?? "./config.env";
 
@@ -134,7 +134,7 @@ export function registerAuthCommands(
   verifyCmd.action(async function handleVerify(this: Command) {
     const opts = this.optsWithGlobals();
     const resolver = await resolverFactory(opts);
-    const chainId = resolver.resolveNumber("chain-id") ?? 84532;
+    const chainId = resolveChainId(resolver);
     const apiUrl = resolveApiUrl(resolver);
     const address = resolver.requireString("from",
       "'dac auth verify' requires --from <address> to locate the pending challenge.");
@@ -208,7 +208,7 @@ export function registerAuthCommands(
     const opts = this.optsWithGlobals();
     const resolver = await resolverFactory(opts);
     const apiUrl = resolveApiUrl(resolver);
-    const chainId = resolver.resolveNumber("chain-id") ?? 84532;
+    const chainId = resolveChainId(resolver);
     const configPath = resolver.resolveString("config") ?? "./config.env";
 
     const configToken = resolver.resolveString("auth-token");

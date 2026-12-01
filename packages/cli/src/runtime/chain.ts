@@ -14,7 +14,51 @@ import {resolveConfigPath, type OptionResolver} from "./config";
 import {assertTbaControl, executorFromSpec, resolveTbaSpec, tbaAuthOptions, type TbaSpec} from "./tba";
 
 const DEFAULT_API_URL = "https://api.dac.cloud";
-const DEFAULT_CHAIN_ID = 84532;
+
+/** Chain used when neither `--chain-id` nor `DAC_CHAIN_ID` is set: Base mainnet. */
+export const DEFAULT_CHAIN_ID = 8453;
+
+/** Networks the DAC Cloud backend serves. Any other id is passed through as given. */
+export const KNOWN_CHAINS: Record<number, string> = {
+  8453: "Base",
+  84532: "Base Sepolia",
+  31337: "Local (anvil)",
+};
+
+export function chainLabel(chainId: number): string {
+  const name = KNOWN_CHAINS[chainId];
+  return name ? `${name} (${chainId})` : `chain ${chainId}`;
+}
+
+export function resolveChainId(resolver: OptionResolver): number {
+  return resolver.resolveNumber("chain-id") ?? DEFAULT_CHAIN_ID;
+}
+
+let defaultChainNoticeShown = false;
+
+// A command that talks to the chain (writes, dry-runs, on-chain reads) on the default
+// chain says so on stderr, once: a config without DAC_CHAIN_ID moved from Base Sepolia
+// to Base mainnet in 0.4.0. Indexer views stay quiet.
+function noticeDefaultChain(resolver: OptionResolver): void {
+  if (defaultChainNoticeShown || resolver.resolveNumber("chain-id") !== undefined) return;
+  defaultChainNoticeShown = true;
+  process.stderr.write(
+    `Note: no --chain-id / DAC_CHAIN_ID set, using ${chainLabel(DEFAULT_CHAIN_ID)}. ` +
+    `Set DAC_CHAIN_ID=84532 for Base Sepolia.\n`,
+  );
+}
+
+function chainDefinition(chainId: number, rpcUrl: string) {
+  return defineChain({
+    id: chainId,
+    name: KNOWN_CHAINS[chainId] ?? `dac-${chainId}`,
+    nativeCurrency: {name: "ETH", symbol: "ETH", decimals: 18},
+    rpcUrls: {
+      default: {http: [rpcUrl]},
+      public: {http: [rpcUrl]},
+    },
+  });
+}
 
 export interface CoreContext {
   chainId: number;
@@ -82,7 +126,8 @@ function authHeaders(token: string): Record<string, string> {
 }
 
 export async function makeCoreContext(resolver: OptionResolver): Promise<CoreContext> {
-  const chainId = resolver.resolveNumber("chain-id") ?? DEFAULT_CHAIN_ID;
+  const chainId = resolveChainId(resolver);
+  noticeDefaultChain(resolver);
   const apiUrl = resolveApiUrl(resolver);
   const rpcUrl = deriveRpcUrl(apiUrl, chainId);
 
@@ -96,15 +141,7 @@ export async function makeCoreContext(resolver: OptionResolver): Promise<CoreCon
 
   const authToken = await resolveAuthToken(authOptionsFromResolver(resolver, {chainId, account, tba}));
 
-  const chain = defineChain({
-    id: chainId,
-    name: `dac-${chainId}`,
-    nativeCurrency: {name: "ETH", symbol: "ETH", decimals: 18},
-    rpcUrls: {
-      default: {http: [rpcUrl]},
-      public: {http: [rpcUrl]},
-    },
-  });
+  const chain = chainDefinition(chainId, rpcUrl);
 
   const protocol = await fetchManifest(chainId, apiUrl);
   const core = createDacCoreClient({
@@ -140,7 +177,8 @@ export interface ReadOnlyCoreContext {
 
 /** Core client for on-chain reads; a private key is optional (used only for auth). */
 export async function makeReadOnlyCoreContext(resolver: OptionResolver): Promise<ReadOnlyCoreContext> {
-  const chainId = resolver.resolveNumber("chain-id") ?? DEFAULT_CHAIN_ID;
+  const chainId = resolveChainId(resolver);
+  noticeDefaultChain(resolver);
   const apiUrl = resolveApiUrl(resolver);
   const rpcUrl = deriveRpcUrl(apiUrl, chainId);
 
@@ -149,15 +187,7 @@ export async function makeReadOnlyCoreContext(resolver: OptionResolver): Promise
 
   const authToken = await resolveAuthToken(authOptionsFromResolver(resolver, {chainId, account}));
 
-  const chain = defineChain({
-    id: chainId,
-    name: `dac-${chainId}`,
-    nativeCurrency: {name: "ETH", symbol: "ETH", decimals: 18},
-    rpcUrls: {
-      default: {http: [rpcUrl]},
-      public: {http: [rpcUrl]},
-    },
-  });
+  const chain = chainDefinition(chainId, rpcUrl);
 
   const protocol = await fetchManifest(chainId, apiUrl);
   const core = createDacCoreClient({
@@ -184,7 +214,8 @@ export interface DryRunContext {
 }
 
 export async function makeDryRunContext(resolver: OptionResolver): Promise<DryRunContext> {
-  const chainId = resolver.resolveNumber("chain-id") ?? DEFAULT_CHAIN_ID;
+  const chainId = resolveChainId(resolver);
+  noticeDefaultChain(resolver);
   const apiUrl = resolveApiUrl(resolver);
 
   const fromRaw = resolver.resolveString("from");
@@ -223,7 +254,7 @@ export async function makeDryRunContext(resolver: OptionResolver): Promise<DryRu
 
 export async function makeIndexer(resolver: OptionResolver) {
   const apiUrl = resolveApiUrl(resolver);
-  const chainId = resolver.resolveNumber("chain-id") ?? DEFAULT_CHAIN_ID;
+  const chainId = resolveChainId(resolver);
   const indexerUrl = deriveGraphqlUrl(apiUrl);
 
   const privateKeyRaw = resolver.resolveString("private-key");

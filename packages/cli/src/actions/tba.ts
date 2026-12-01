@@ -2,11 +2,9 @@ import type {Command} from "commander";
 import {computeErc6551AccountAddress} from "@dac-cloud/core";
 import {addCommandHelp, applyOptions} from "../cli/options";
 import type {OptionResolver} from "../runtime/config";
-import {makeCoreContext, makeDryRunContext, makeReadOnlyCoreContext} from "../runtime/chain";
+import {makeCoreContext, makeDryRunContext, makeReadOnlyCoreContext, resolveChainId} from "../runtime/chain";
 import {printJson} from "../runtime/io";
 import {parseNftRef, resolveTbaDerivation, resolveTbaSpec} from "../runtime/tba";
-
-const DEFAULT_CHAIN_ID = 84532;
 
 function isDryRun(resolver: OptionResolver): boolean {
   return resolver.resolveBoolean("dry-run", false);
@@ -22,7 +20,7 @@ function requireNft(resolver: OptionResolver, hint: string) {
 
 // Pure derivation — no RPC, no auth. Useful before the account exists.
 async function cmdAddress(resolver: OptionResolver): Promise<void> {
-  const chainId = resolver.resolveNumber("chain-id") ?? DEFAULT_CHAIN_ID;
+  const chainId = resolveChainId(resolver);
   const nft = requireNft(resolver, "dac tba address");
   const derivation = resolveTbaDerivation(resolver);
   const account = computeErc6551AccountAddress({...derivation, chainId, ...nft});

@@ -28,9 +28,8 @@ Option keys support both plain and DAC_ prefixed env names.
 Example: --api-url resolves from API_URL or DAC_API_URL.
 
 Defaults:
-  --chain-id 84532
+  --chain-id 8453 (Base mainnet; 84532 = Base Sepolia)
   --api-url https://api.dac.cloud
-  --private-key anvil account #0
 
 Authentication:
   dac auth login      Auto-login (requires private key in config)

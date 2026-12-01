@@ -53,7 +53,7 @@ Resolution order:
 
 ```env
 DAC_PRIVATE_KEY=0x<your-32-byte-hex-key>
-DAC_CHAIN_ID=84532
+DAC_CHAIN_ID=8453          # Base mainnet; 84532 for Base Sepolia
 DAC_API_URL=https://api.dac.cloud
 # Auth fields are written automatically by `dac auth login`:
 # DAC_AUTH_TOKEN=<jwt>
@@ -62,7 +62,9 @@ DAC_API_URL=https://api.dac.cloud
 
 ### Defaults
 
-- `--chain-id`: `84532` (Base Sepolia)
+- `--chain-id`: `8453` (Base mainnet). Use `84532` for Base Sepolia. Commands that talk to
+  the chain without an explicit chain id print a note on stderr; configs from
+  before 0.4.0 without `DAC_CHAIN_ID` now target mainnet.
 - `--api-url`: `https://api.dac.cloud`
 - `--private-key`: **required** — no default; supply via flag, config, or `DAC_PRIVATE_KEY` env var
 
